@@ -157,6 +157,7 @@ struct NVGcontext {
 	int fillTriCount;
 	int strokeTriCount;
 	int textTriCount;
+	int atlasResets;
 	int textTextureDirty;
 	struct NVGtextCache* textCache;
 	int textCacheOff;
@@ -413,6 +414,13 @@ void nvgDebugGetStats(NVGcontext* ctx, int* draws, int* fillTris, int* strokeTri
 	*fillTris = ctx->fillTriCount;
 	*strokeTris = ctx->strokeTriCount;
 	*textTris = ctx->textTriCount;
+}
+
+// How many times the glyph atlas was filled and started over (a new page, or
+// the largest one reset), since the context was made.
+int nvgDebugGetAtlasResets(NVGcontext* ctx)
+{
+	return ctx->atlasResets;
 }
 
 void nvgBeginFrame(NVGcontext* ctx, float windowWidth, float windowHeight, float devicePixelRatio)
@@ -2553,6 +2561,7 @@ static int nvg__allocTextAtlas(NVGcontext* ctx)
 		ctx->fontImages[ctx->fontImageIdx+1] = ctx->params.renderCreateTexture(ctx->params.userPtr, NVG_TEXTURE_ALPHA, iw, ih, 0, NULL);
 	}
 	++ctx->fontImageIdx;
+	ctx->atlasResets++;
 	// The atlas could not be made: without it the glyphs have nowhere to go,
 	// and the text would be rasterized into nothing.
 	if (fonsResetAtlas(ctx->fs, iw, ih) == 0) {

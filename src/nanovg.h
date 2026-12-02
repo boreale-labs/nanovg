@@ -172,6 +172,9 @@ void nvgEndFrame(NVGcontext* ctx);
 // Draw calls and triangles (fills, strokes, text) submitted since nvgBeginFrame.
 void nvgDebugGetStats(NVGcontext* ctx, int* draws, int* fillTris, int* strokeTris, int* textTris);
 
+// How many times the glyph atlas was filled and started over since the context was made.
+int nvgDebugGetAtlasResets(NVGcontext* ctx);
+
 //
 // Composite operation
 //
