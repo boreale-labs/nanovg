@@ -132,6 +132,7 @@ struct NVGtextRow {
 	const char* next;	// Pointer to the beginning of the next row.
 	float width;		// Logical width of the row.
 	float minx, maxx;	// Actual bounds of the row. Logical with and bounds can differ because of kerning and some parts over extending.
+    int size;           // Number of characters in the row.
 };
 typedef struct NVGtextRow NVGtextRow;
 
@@ -142,6 +143,14 @@ enum NVGimageFlags {
 	NVG_IMAGE_FLIPY				= 1<<3,		// Flips (inverses) image in Y direction when rendered.
 	NVG_IMAGE_PREMULTIPLIED		= 1<<4,		// Image data has premultiplied alpha.
 	NVG_IMAGE_NEAREST			= 1<<5,		// Image interpolation is Nearest instead Linear
+	NVG_IMAGE_STREAMING  		= 1<<6,		// Image d3d11 flags Usage = D3D11_USAGE_DYNAMIC,CPUAccessFlags = D3D11_CPU_ACCESS_WRITE.
+	NVG_IMAGE_COPY_SWAP 		= 1<<7,		// Image d3d11 flags UpdateTexture use swap texture.
+};
+
+enum NVGstencilFlags {
+	NVG_STENCIL_DEFAULT	= 0,
+	NVG_STENCIL_ENABLE	= 1<<0,
+	NVG_STENCIL_CLEAR	= 1<<1,
 };
 
 // Begin drawing a new frame
@@ -159,6 +168,12 @@ void nvgCancelFrame(NVGcontext* ctx);
 
 // Ends drawing flushing remaining render state.
 void nvgEndFrame(NVGcontext* ctx);
+
+// Draw calls and triangles (fills, strokes, text) submitted since nvgBeginFrame.
+void nvgDebugGetStats(NVGcontext* ctx, int* draws, int* fillTris, int* strokeTris, int* textTris);
+
+// How many times the glyph atlas was filled and started over since the context was made.
+int nvgDebugGetAtlasResets(NVGcontext* ctx);
 
 //
 // Composite operation
@@ -363,9 +378,25 @@ float nvgRadToDeg(float rad);
 //
 // Images
 //
-// NanoVG allows you to load jpg, png, psd, tga, pic and gif files to be used for rendering.
+// NanoVG allows you to load jpg and png files to be used for rendering.
 // In addition you can upload your own image. The image loading is provided by stb_image.
 // The parameter imageFlags is combination of flags defined in NVGimageFlags.
+//
+// A picture larger than NVG_MAX_IMAGE_PIXELS (width x height) or than
+// NVG_MAX_IMAGE_SIDE on a side is refused from its header, before it is decoded.
+
+#ifndef NVG_MAX_IMAGE_PIXELS
+#define NVG_MAX_IMAGE_PIXELS (4096 * 4096)
+#endif
+#ifndef NVG_MAX_IMAGE_SIDE
+#define NVG_MAX_IMAGE_SIDE 16384
+#endif
+
+// Decodes the picture in a file, or in memory, to RGBA (4 bytes a pixel):
+// NULL when it cannot or when it is too large. To free with nvgFreeImageData().
+unsigned char* nvgDecodeImage(const char* filename, int* w, int* h);
+unsigned char* nvgDecodeImageMem(const unsigned char* data, int ndata, int* w, int* h);
+void nvgFreeImageData(unsigned char* pixels);
 
 // Creates image by loading it from the disk from specified file name.
 // Returns handle to the image.
@@ -537,7 +568,7 @@ void nvgStroke(NVGcontext* ctx);
 //		const char* txt = "Text me up.";
 //		nvgTextBounds(vg, x,y, txt, NULL, bounds);
 //		nvgBeginPath(vg);
-//		nvgRect(vg, bounds[0],bounds[1], bounds[2]-bounds[0], bounds[3]-bounds[1]);
+//		nvgRoundedRect(vg, bounds[0],bounds[1], bounds[2]-bounds[0], bounds[3]-bounds[1]);
 //		nvgFill(vg);
 //
 // Note: currently only solid color fill is supported for text.
@@ -577,6 +608,9 @@ void nvgFontSize(NVGcontext* ctx, float size);
 // Sets the blur of current text style.
 void nvgFontBlur(NVGcontext* ctx, float blur);
 
+// Sets the dilation of current text style.
+void nvgFontDilate(NVGcontext* ctx, float dilate);
+
 // Sets the letter spacing of current text style.
 void nvgTextLetterSpacing(NVGcontext* ctx, float spacing);
 
@@ -594,11 +628,13 @@ void nvgFontFace(NVGcontext* ctx, const char* font);
 
 // Draws text string at specified location. If end is specified only the sub-string up to the end is drawn.
 float nvgText(NVGcontext* ctx, float x, float y, const char* string, const char* end);
+float nvgTextWithCursor(NVGcontext* ctx, float x, float y, const char* string, const char* end, int cursor);
 
 // Draws multi-line text string at specified location wrapped at the specified width. If end is specified only the sub-string up to the end is drawn.
-// White space is stripped at the beginning of the rows, the text is split at word boundaries or when new-line characters are encountered.
+// The text is split at word boundaries or when new-line characters are encountered.
 // Words longer than the max width are slit at nearest character (i.e. no hyphenation).
 void nvgTextBox(NVGcontext* ctx, float x, float y, float breakRowWidth, const char* string, const char* end);
+void nvgTextBoxWithCursor(NVGcontext* ctx, float x, float y, float breakRowWidth, const char* string, const char* end, int cursor);
 
 // Measures the specified text string. Parameter bounds should be a pointer to float[4],
 // if the bounding box of the text should be returned. The bounds value are [xmin,ymin, xmax,ymax]
@@ -620,9 +656,28 @@ int nvgTextGlyphPositions(NVGcontext* ctx, float x, float y, const char* string,
 void nvgTextMetrics(NVGcontext* ctx, float* ascender, float* descender, float* lineh);
 
 // Breaks the specified text into lines. If end is specified only the sub-string will be used.
-// White space is stripped at the beginning of the rows, the text is split at word boundaries or when new-line characters are encountered.
+// The text is split at word boundaries or when new-line characters are encountered.
 // Words longer than the max width are slit at nearest character (i.e. no hyphenation).
 int nvgTextBreakLines(NVGcontext* ctx, const char* string, const char* end, float breakRowWidth, NVGtextRow* rows, int maxRows);
+
+void nvgFontQuality(NVGcontext* ctx, float quality);
+
+// nvgTextBounds() and nvgTextBoxBounds() keep what they measured, keyed by the
+// text and every state it depends on (font, size, spacing, blur, alignment,
+// line height, break width, scale); adding a font or a fallback empties it.
+// On by default. Since the context was created: the measures answered from
+// the cache (hits) and those fontstash made (misses, cache on or off).
+void nvgTextCacheEnable(NVGcontext* ctx, int enabled);
+void nvgTextCacheClear(NVGcontext* ctx);
+void nvgTextCacheStats(NVGcontext* ctx, int* hits, int* misses);
+
+// Work like nvgFill, but only supports drawing image with alpha channels.
+// The image is used to create a stencil buffer, which will be used for subsequent drawing operations,
+// and only the content corresponding to the non-transparent part of the stencil buffer will be displayed.
+void nvgStencil(NVGcontext* ctx);
+
+// Clear stencil buffer and disable stencil test.
+void nvgStencilClear(NVGcontext* ctx);
 
 //
 // Internal Render API
@@ -635,6 +690,7 @@ enum NVGtexture {
 struct NVGscissor {
 	float xform[6];
 	float extent[2];
+	int stencilFlag;
 };
 typedef struct NVGscissor NVGscissor;
 
