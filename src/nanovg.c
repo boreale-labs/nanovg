@@ -26,6 +26,10 @@
 #include "fontstash.h"
 
 #ifndef NVG_NO_STB
+// PNG and JPEG only: the other decoders are not needed and have known flaws
+#define STBI_ONLY_PNG
+#define STBI_ONLY_JPEG
+#define STBI_MAX_DIMENSIONS NVG_MAX_IMAGE_SIDE
 #define STB_IMAGE_IMPLEMENTATION
 #include "stb_image.h"
 #endif
@@ -37,9 +41,25 @@
 #pragma warning(disable: 4706)  // assignment within conditional expression
 #endif
 
-#define NVG_INIT_FONTIMAGE_SIZE  512
-#define NVG_MAX_FONTIMAGE_SIZE   2048
-#define NVG_MAX_FONTIMAGES       4
+#ifndef NVG_INIT_FONTIMAGE_SIZE
+#	if defined(__PSV__) && defined(USE_GLES2)
+#		define NVG_INIT_FONTIMAGE_SIZE  240
+#	else
+#		define NVG_INIT_FONTIMAGE_SIZE 512
+#	endif
+#endif
+
+#ifndef NVG_MAX_FONTIMAGE_SIZE
+#	if defined(__PSV__) && defined(USE_GLES2)
+#		define NVG_MAX_FONTIMAGE_SIZE 960
+#	else
+#		define NVG_MAX_FONTIMAGE_SIZE 4096
+#	endif
+#endif
+
+#ifndef NVG_MAX_FONTIMAGES
+#	define NVG_MAX_FONTIMAGES 4
+#endif
 
 #define NVG_INIT_COMMANDS_SIZE 256
 #define NVG_INIT_POINTS_SIZE 128
@@ -87,6 +107,8 @@ struct NVGstate {
 	float letterSpacing;
 	float lineHeight;
 	float fontBlur;
+	float fontDilate;
+	float fontQuality;
 	int textAlign;
 	int fontId;
 };
@@ -135,7 +157,16 @@ struct NVGcontext {
 	int fillTriCount;
 	int strokeTriCount;
 	int textTriCount;
+	int atlasResets;
+	int textTextureDirty;
+	struct NVGtextCache* textCache;
+	int textCacheOff;
+	int textCacheHits, textCacheMisses;
+	int colorFontImage;
 };
+
+static void nvg__textCacheClear(NVGcontext* ctx);
+static void nvg__textCacheDelete(NVGcontext* ctx);
 
 static float nvg__sqrtf(float a) { return sqrtf(a); }
 static float nvg__modf(float a, float b) { return fmodf(a, b); }
@@ -166,6 +197,7 @@ static float nvg__normalize(float *x, float* y)
 	return d;
 }
 
+static void nvg__flushTextTexture(NVGcontext* ctx);
 
 static void nvg__deletePathCache(NVGpathCache* c)
 {
@@ -352,6 +384,7 @@ void nvgDeleteInternal(NVGcontext* ctx)
 	if (ctx == NULL) return;
 	if (ctx->commands != NULL) free(ctx->commands);
 	if (ctx->cache != NULL) nvg__deletePathCache(ctx->cache);
+	nvg__textCacheDelete(ctx);
 
 	if (ctx->fs)
 		fonsDeleteInternal(ctx->fs);
@@ -362,11 +395,32 @@ void nvgDeleteInternal(NVGcontext* ctx)
 			ctx->fontImages[i] = 0;
 		}
 	}
+	if (ctx->colorFontImage != 0) {
+		nvgDeleteImage(ctx, ctx->colorFontImage);
+		ctx->colorFontImage = 0;
+	}
 
 	if (ctx->params.renderDelete != NULL)
 		ctx->params.renderDelete(ctx->params.userPtr);
 
 	free(ctx);
+}
+
+// The counters of the frame under way (the frame before once it has ended),
+// until the next nvgBeginFrame resets them. Aurore's inspector shows them.
+void nvgDebugGetStats(NVGcontext* ctx, int* draws, int* fillTris, int* strokeTris, int* textTris)
+{
+	*draws = ctx->drawCallCount;
+	*fillTris = ctx->fillTriCount;
+	*strokeTris = ctx->strokeTriCount;
+	*textTris = ctx->textTriCount;
+}
+
+// How many times the glyph atlas was filled and started over (a new page, or
+// the largest one reset), since the context was made.
+int nvgDebugGetAtlasResets(NVGcontext* ctx)
+{
+	return ctx->atlasResets;
 }
 
 void nvgBeginFrame(NVGcontext* ctx, float windowWidth, float windowHeight, float devicePixelRatio)
@@ -387,6 +441,7 @@ void nvgBeginFrame(NVGcontext* ctx, float windowWidth, float windowHeight, float
 	ctx->fillTriCount = 0;
 	ctx->strokeTriCount = 0;
 	ctx->textTriCount = 0;
+	ctx->textTextureDirty = 0;
 }
 
 void nvgCancelFrame(NVGcontext* ctx)
@@ -396,6 +451,11 @@ void nvgCancelFrame(NVGcontext* ctx)
 
 void nvgEndFrame(NVGcontext* ctx)
 {
+	if(ctx->textTextureDirty != 0) {
+		nvg__flushTextTexture(ctx);
+		ctx->textTextureDirty=0;
+	}
+
 	ctx->params.renderFlush(ctx->params.userPtr);
 	if (ctx->fontImageIdx != 0) {
 		int fontImage = ctx->fontImages[ctx->fontImageIdx];
@@ -667,6 +727,8 @@ void nvgReset(NVGcontext* ctx)
 	state->letterSpacing = 0.0f;
 	state->lineHeight = 1.0f;
 	state->fontBlur = 0.0f;
+	state->fontDilate = 0.0f;
+	state->fontQuality = 1.0f;
 	state->textAlign = NVG_ALIGN_LEFT | NVG_ALIGN_BASELINE;
 	state->fontId = 0;
 }
@@ -795,17 +857,66 @@ void nvgFillPaint(NVGcontext* ctx, NVGpaint paint)
 }
 
 #ifndef NVG_NO_STB
+static int nvg__imageFits(int w, int h)
+{
+	return w > 0 && h > 0 && w <= NVG_MAX_IMAGE_SIDE && h <= NVG_MAX_IMAGE_SIDE
+		&& (long long)w * h <= NVG_MAX_IMAGE_PIXELS;
+}
+
+unsigned char* nvgDecodeImage(const char* filename, int* w, int* h)
+{
+	int n;
+	unsigned char* img = NULL;
+	FILE* f = fopen(filename, "rb");
+	if (f == NULL) {
+		printf("Failed to load %s - cannot open file\n", filename);
+		return NULL;
+	}
+	// The size from the header, then the same open file decoded
+	if (!stbi_info_from_file(f, w, h, &n))
+		printf("Failed to load %s - %s\n", filename, stbi_failure_reason());
+	else if (!nvg__imageFits(*w, *h))
+		printf("Failed to load %s - image too large (%dx%d)\n", filename, *w, *h);
+	else if ((img = stbi_load_from_file(f, w, h, &n, 4)) == NULL)
+		printf("Failed to load %s - %s\n", filename, stbi_failure_reason());
+	fclose(f);
+	return img;
+}
+
+unsigned char* nvgDecodeImageMem(const unsigned char* data, int ndata, int* w, int* h)
+{
+	int n;
+	unsigned char* img;
+	if (data == NULL || ndata <= 0)
+		return NULL;
+	if (!stbi_info_from_memory(data, ndata, w, h, &n)) {
+		printf("Failed to load - %s\n", stbi_failure_reason());
+		return NULL;
+	}
+	if (!nvg__imageFits(*w, *h)) {
+		printf("Failed to load - image too large (%dx%d)\n", *w, *h);
+		return NULL;
+	}
+	img = stbi_load_from_memory(data, ndata, w, h, &n, 4);
+	if (img == NULL)
+		printf("Failed to load - %s\n", stbi_failure_reason());
+	return img;
+}
+
+void nvgFreeImageData(unsigned char* pixels)
+{
+	stbi_image_free(pixels);
+}
+
 int nvgCreateImage(NVGcontext* ctx, const char* filename, int imageFlags)
 {
-	int w, h, n, image;
+	int w, h, image;
 	unsigned char* img;
 	stbi_set_unpremultiply_on_load(1);
 	stbi_convert_iphone_png_to_rgb(1);
-	img = stbi_load(filename, &w, &h, &n, 4);
-	if (img == NULL) {
-//		printf("Failed to load %s - %s\n", filename, stbi_failure_reason());
+	img = nvgDecodeImage(filename, &w, &h);
+	if (img == NULL)
 		return 0;
-	}
 	image = nvgCreateImageRGBA(ctx, w, h, imageFlags, img);
 	stbi_image_free(img);
 	return image;
@@ -813,14 +924,10 @@ int nvgCreateImage(NVGcontext* ctx, const char* filename, int imageFlags)
 
 int nvgCreateImageMem(NVGcontext* ctx, int imageFlags, unsigned char* data, int ndata)
 {
-	int w, h, n, image;
-	stbi_set_unpremultiply_on_load(1);
-	stbi_convert_iphone_png_to_rgb(1);
-	unsigned char* img = stbi_load_from_memory(data, ndata, &w, &h, &n, 4);
-	if (img == NULL) {
-//		printf("Failed to load %s - %s\n", filename, stbi_failure_reason());
+	int w, h, image;
+	unsigned char* img = nvgDecodeImageMem(data, ndata, &w, &h);
+	if (img == NULL)
 		return 0;
-	}
 	image = nvgCreateImageRGBA(ctx, w, h, imageFlags, img);
 	stbi_image_free(img);
 	return image;
@@ -2299,21 +2406,25 @@ void nvgStroke(NVGcontext* ctx)
 // Add fonts
 int nvgCreateFont(NVGcontext* ctx, const char* name, const char* filename)
 {
+	nvg__textCacheClear(ctx);
 	return fonsAddFont(ctx->fs, name, filename, 0);
 }
 
 int nvgCreateFontAtIndex(NVGcontext* ctx, const char* name, const char* filename, const int fontIndex)
 {
+	nvg__textCacheClear(ctx);
 	return fonsAddFont(ctx->fs, name, filename, fontIndex);
 }
 
 int nvgCreateFontMem(NVGcontext* ctx, const char* name, unsigned char* data, int ndata, int freeData)
 {
+	nvg__textCacheClear(ctx);
 	return fonsAddFontMem(ctx->fs, name, data, ndata, freeData, 0);
 }
 
 int nvgCreateFontMemAtIndex(NVGcontext* ctx, const char* name, unsigned char* data, int ndata, int freeData, const int fontIndex)
 {
+	nvg__textCacheClear(ctx);
 	return fonsAddFontMem(ctx->fs, name, data, ndata, freeData, fontIndex);
 }
 
@@ -2326,6 +2437,7 @@ int nvgFindFont(NVGcontext* ctx, const char* name)
 
 int nvgAddFallbackFontId(NVGcontext* ctx, int baseFont, int fallbackFont)
 {
+	nvg__textCacheClear(ctx);
 	if(baseFont == -1 || fallbackFont == -1) return 0;
 	return fonsAddFallbackFont(ctx->fs, baseFont, fallbackFont);
 }
@@ -2337,6 +2449,7 @@ int nvgAddFallbackFont(NVGcontext* ctx, const char* baseFont, const char* fallba
 
 void nvgResetFallbackFontsId(NVGcontext* ctx, int baseFont)
 {
+	nvg__textCacheClear(ctx);
 	fonsResetFallbackFont(ctx->fs, baseFont);
 }
 
@@ -2356,6 +2469,12 @@ void nvgFontBlur(NVGcontext* ctx, float blur)
 {
 	NVGstate* state = nvg__getState(ctx);
 	state->fontBlur = blur;
+}
+
+void nvgFontDilate(NVGcontext* ctx, float dilate)
+{
+    NVGstate* state = nvg__getState(ctx);
+    state->fontDilate = dilate;
 }
 
 void nvgTextLetterSpacing(NVGcontext* ctx, float spacing)
@@ -2415,6 +2534,11 @@ static void nvg__flushTextTexture(NVGcontext* ctx)
 			ctx->params.renderUpdateTexture(ctx->params.userPtr, fontImage, x,y, w,h, data);
 		}
 	}
+	if (ctx->colorFontImage != 0 && fonsValidateColorTexture(ctx->fs, dirty)) {
+		const unsigned char* data = fonsGetColorTextureData(ctx->fs, NULL, NULL);
+		ctx->params.renderUpdateTexture(ctx->params.userPtr, ctx->colorFontImage,
+										dirty[0], dirty[1], dirty[2] - dirty[0], dirty[3] - dirty[1], data);
+	}
 }
 
 static int nvg__allocTextAtlas(NVGcontext* ctx)
@@ -2437,7 +2561,13 @@ static int nvg__allocTextAtlas(NVGcontext* ctx)
 		ctx->fontImages[ctx->fontImageIdx+1] = ctx->params.renderCreateTexture(ctx->params.userPtr, NVG_TEXTURE_ALPHA, iw, ih, 0, NULL);
 	}
 	++ctx->fontImageIdx;
-	fonsResetAtlas(ctx->fs, iw, ih);
+	ctx->atlasResets++;
+	// The atlas could not be made: without it the glyphs have nowhere to go,
+	// and the text would be rasterized into nothing.
+	if (fonsResetAtlas(ctx->fs, iw, ih) == 0) {
+		--ctx->fontImageIdx;
+		return 0;
+	}
 	return 1;
 }
 
@@ -2459,6 +2589,30 @@ static void nvg__renderText(NVGcontext* ctx, NVGvertex* verts, int nverts)
 	ctx->textTriCount += nverts/3;
 }
 
+// Colour glyphs (emoji) keep their colours: only the fill's alpha applies.
+static void nvg__renderColorText(NVGcontext* ctx, NVGvertex* verts, int nverts)
+{
+	NVGstate* state = nvg__getState(ctx);
+	NVGpaint paint = state->fill;
+	float alpha = state->fill.innerColor.a * state->alpha;
+
+	if (ctx->colorFontImage == 0) {
+		int iw, ih;
+		const unsigned char* data = fonsGetColorTextureData(ctx->fs, &iw, &ih);
+		if (data == NULL) return;
+		ctx->colorFontImage = ctx->params.renderCreateTexture(ctx->params.userPtr, NVG_TEXTURE_RGBA, iw, ih,
+															  NVG_IMAGE_PREMULTIPLIED, data);
+		if (ctx->colorFontImage == 0) return;
+	}
+	paint.image = ctx->colorFontImage;
+	paint.innerColor = paint.outerColor = nvgRGBAf(1.0f, 1.0f, 1.0f, alpha);
+
+	ctx->params.renderTriangles(ctx->params.userPtr, &paint, state->compositeOperation, &state->scissor, verts, nverts, ctx->fringeWidth);
+
+	ctx->drawCallCount++;
+	ctx->textTriCount += nverts/3;
+}
+
 static int nvg__isTransformFlipped(const float *xform)
 {
 	float det = xform[0] * xform[3] - xform[2] * xform[1];
@@ -2467,15 +2621,24 @@ static int nvg__isTransformFlipped(const float *xform)
 
 float nvgText(NVGcontext* ctx, float x, float y, const char* string, const char* end)
 {
+	return nvgTextWithCursor(ctx, x, y, string, end, -1);
+}
+
+float nvgTextWithCursor(NVGcontext* ctx, float x, float y, const char* string, const char* end, int cursor)
+{
 	NVGstate* state = nvg__getState(ctx);
 	FONStextIter iter, prevIter;
 	FONSquad q;
 	NVGvertex* verts;
-	float scale = nvg__getFontScale(state) * ctx->devicePxRatio;
+	NVGvertex* colorVerts;
+	float scale = nvg__getFontScale(state) * ctx->devicePxRatio * state->fontQuality;
 	float invscale = 1.0f / scale;
 	int cverts = 0;
 	int nverts = 0;
+	int ncolor = 0;
 	int isFlipped = nvg__isTransformFlipped(state->xform);
+	int charIndex = 0;
+	float cursorX = x * scale;
 
 	if (end == NULL)
 		end = string + strlen(string);
@@ -2485,12 +2648,14 @@ float nvgText(NVGcontext* ctx, float x, float y, const char* string, const char*
 	fonsSetSize(ctx->fs, state->fontSize*scale);
 	fonsSetSpacing(ctx->fs, state->letterSpacing*scale);
 	fonsSetBlur(ctx->fs, state->fontBlur*scale);
+	fonsSetDilate(ctx->fs, state->fontDilate);
 	fonsSetAlign(ctx->fs, state->textAlign);
 	fonsSetFont(ctx->fs, state->fontId);
 
 	cverts = nvg__maxi(2, (int)(end - string)) * 6; // conservative estimate.
-	verts = nvg__allocTempVerts(ctx, cverts);
+	verts = nvg__allocTempVerts(ctx, cverts * 2);
 	if (verts == NULL) return x;
+	colorVerts = verts + cverts;
 
 	fonsTextIterInit(ctx->fs, &iter, x*scale, y*scale, string, end, FONS_GLYPH_BITMAP_REQUIRED);
 	prevIter = iter;
@@ -2521,23 +2686,59 @@ float nvgText(NVGcontext* ctx, float x, float y, const char* string, const char*
 		nvgTransformPoint(&c[4],&c[5], state->xform, q.x1*invscale, q.y1*invscale);
 		nvgTransformPoint(&c[6],&c[7], state->xform, q.x0*invscale, q.y1*invscale);
 		// Create triangles
-		if (nverts+6 <= cverts) {
-			nvg__vset(&verts[nverts], c[0], c[1], q.s0, q.t0); nverts++;
-			nvg__vset(&verts[nverts], c[4], c[5], q.s1, q.t1); nverts++;
-			nvg__vset(&verts[nverts], c[2], c[3], q.s1, q.t0); nverts++;
-			nvg__vset(&verts[nverts], c[0], c[1], q.s0, q.t0); nverts++;
-			nvg__vset(&verts[nverts], c[6], c[7], q.s0, q.t1); nverts++;
-			nvg__vset(&verts[nverts], c[4], c[5], q.s1, q.t1); nverts++;
+		{
+			NVGvertex* out = q.color ? colorVerts : verts;
+			int* n = q.color ? &ncolor : &nverts;
+			if (*n+6 <= cverts) {
+				nvg__vset(&out[*n], c[0], c[1], q.s0, q.t0); (*n)++;
+				nvg__vset(&out[*n], c[4], c[5], q.s1, q.t1); (*n)++;
+				nvg__vset(&out[*n], c[2], c[3], q.s1, q.t0); (*n)++;
+				nvg__vset(&out[*n], c[0], c[1], q.s0, q.t0); (*n)++;
+				nvg__vset(&out[*n], c[6], c[7], q.s0, q.t1); (*n)++;
+				nvg__vset(&out[*n], c[4], c[5], q.s1, q.t1); (*n)++;
+			}
+		}
+		charIndex++;
+		if (cursor == charIndex) {
+			cursorX = iter.nextx;
 		}
 	}
+	if (cursor > charIndex) {
+		cursorX = iter.nextx;
+	}
 
-	// TODO: add back-end bit to do this just once per frame.
-	nvg__flushTextTexture(ctx);
+	// Back-end bit to do this just once per frame.
+	ctx->textTextureDirty = 1;
 
 	nvg__renderText(ctx, verts, nverts);
+	if (ncolor != 0)
+		nvg__renderColorText(ctx, colorVerts, ncolor);
+
+	if (cursor >= 0) {
+		nvgBeginPath(ctx);
+		nvgRect(ctx, cursorX / scale, y, 1, state->fontSize);
+		nvgFill(ctx);
+	}
 
 	return iter.nextx / scale;
 }
+
+void nvgStencil(NVGcontext* ctx)
+{
+	NVGstate* state = nvg__getState(ctx);
+	state->scissor.stencilFlag = NVG_STENCIL_ENABLE;
+	nvgFill(ctx);
+	state->scissor.stencilFlag = NVG_STENCIL_DEFAULT;
+}
+
+void nvgStencilClear(NVGcontext* ctx)
+{
+	NVGstate* state = nvg__getState(ctx);
+	state->scissor.stencilFlag = NVG_STENCIL_CLEAR;
+	nvgFill(ctx);
+	state->scissor.stencilFlag = NVG_STENCIL_DEFAULT;
+}
+
 
 void nvgTextBox(NVGcontext* ctx, float x, float y, float breakRowWidth, const char* string, const char* end)
 {
@@ -2545,7 +2746,7 @@ void nvgTextBox(NVGcontext* ctx, float x, float y, float breakRowWidth, const ch
 	NVGtextRow rows[2];
 	int nrows = 0, i;
 	int oldAlign = state->textAlign;
-	int halign = state->textAlign & (NVG_ALIGN_LEFT | NVG_ALIGN_CENTER | NVG_ALIGN_RIGHT);
+	int haling = state->textAlign & (NVG_ALIGN_LEFT | NVG_ALIGN_CENTER | NVG_ALIGN_RIGHT);
 	int valign = state->textAlign & (NVG_ALIGN_TOP | NVG_ALIGN_MIDDLE | NVG_ALIGN_BOTTOM | NVG_ALIGN_BASELINE);
 	float lineh = 0;
 
@@ -2558,12 +2759,56 @@ void nvgTextBox(NVGcontext* ctx, float x, float y, float breakRowWidth, const ch
 	while ((nrows = nvgTextBreakLines(ctx, string, end, breakRowWidth, rows, 2))) {
 		for (i = 0; i < nrows; i++) {
 			NVGtextRow* row = &rows[i];
-			if (halign & NVG_ALIGN_LEFT)
+			if (haling & NVG_ALIGN_LEFT)
 				nvgText(ctx, x, y, row->start, row->end);
-			else if (halign & NVG_ALIGN_CENTER)
+			else if (haling & NVG_ALIGN_CENTER)
 				nvgText(ctx, x + breakRowWidth*0.5f - row->width*0.5f, y, row->start, row->end);
-			else if (halign & NVG_ALIGN_RIGHT)
+			else if (haling & NVG_ALIGN_RIGHT)
 				nvgText(ctx, x + breakRowWidth - row->width, y, row->start, row->end);
+			y += lineh * state->lineHeight;
+		}
+		string = rows[nrows-1].next;
+	}
+
+	state->textAlign = oldAlign;
+}
+
+void nvgTextBoxWithCursor(NVGcontext* ctx, float x, float y, float breakRowWidth, const char* string, const char* end, int cursor)
+{
+	NVGstate* state = nvg__getState(ctx);
+	NVGtextRow rows[2];
+	int nrows = 0, i;
+	int oldAlign = state->textAlign;
+	int haling = state->textAlign & (NVG_ALIGN_LEFT | NVG_ALIGN_CENTER | NVG_ALIGN_RIGHT);
+	int valign = state->textAlign & (NVG_ALIGN_TOP | NVG_ALIGN_MIDDLE | NVG_ALIGN_BOTTOM | NVG_ALIGN_BASELINE);
+	float lineh = 0;
+	int cursorPosition = 0;
+	int drawCursor = cursor >= 0;
+
+	if (state->fontId == FONS_INVALID) return;
+
+	nvgTextMetrics(ctx, NULL, NULL, &lineh);
+
+	state->textAlign = NVG_ALIGN_LEFT | valign;
+
+	while ((nrows = nvgTextBreakLines(ctx, string, end, breakRowWidth, rows, 2))) {
+		for (i = 0; i < nrows; i++) {
+			NVGtextRow* row = &rows[i];
+			cursorPosition = -1;
+			if (drawCursor) {
+				if (row->size < cursor) {
+					cursor -= row->size;
+				} else {
+					drawCursor = 0;
+					cursorPosition = cursor;
+				}
+			}
+			if (haling & NVG_ALIGN_LEFT)
+				nvgTextWithCursor(ctx, x, y, row->start, row->end, cursorPosition);
+			else if (haling & NVG_ALIGN_CENTER)
+				nvgTextWithCursor(ctx, x + breakRowWidth*0.5f - row->width*0.5f, y, row->start, row->end, cursorPosition);
+			else if (haling & NVG_ALIGN_RIGHT)
+				nvgTextWithCursor(ctx, x + breakRowWidth - row->width, y, row->start, row->end, cursorPosition);
 			y += lineh * state->lineHeight;
 		}
 		string = rows[nrows-1].next;
@@ -2592,6 +2837,7 @@ int nvgTextGlyphPositions(NVGcontext* ctx, float x, float y, const char* string,
 	fonsSetSize(ctx->fs, state->fontSize*scale);
 	fonsSetSpacing(ctx->fs, state->letterSpacing*scale);
 	fonsSetBlur(ctx->fs, state->fontBlur*scale);
+	fonsSetDilate(ctx->fs, state->fontDilate);
 	fonsSetAlign(ctx->fs, state->textAlign);
 	fonsSetFont(ctx->fs, state->fontId);
 
@@ -2616,10 +2862,11 @@ int nvgTextGlyphPositions(NVGcontext* ctx, float x, float y, const char* string,
 }
 
 enum NVGcodepointType {
-	NVG_SPACE,
+	NVG_CONTROL,
 	NVG_NEWLINE,
 	NVG_CHAR,
 	NVG_CJK_CHAR,
+    NVG_SPACE,
 };
 
 int nvgTextBreakLines(NVGcontext* ctx, const char* string, const char* end, float breakRowWidth, NVGtextRow* rows, int maxRows)
@@ -2634,6 +2881,9 @@ int nvgTextBreakLines(NVGcontext* ctx, const char* string, const char* end, floa
 	float rowWidth = 0;
 	float rowMinX = 0;
 	float rowMaxX = 0;
+	int wordSize = 0;
+	int lastWordSize = 0;
+	int rowSize = 0;
 	const char* rowStart = NULL;
 	const char* rowEnd = NULL;
 	const char* wordStart = NULL;
@@ -2642,7 +2892,7 @@ int nvgTextBreakLines(NVGcontext* ctx, const char* string, const char* end, floa
 	const char* breakEnd = NULL;
 	float breakWidth = 0;
 	float breakMaxX = 0;
-	int type = NVG_SPACE, ptype = NVG_SPACE;
+	int type = NVG_CONTROL, ptype = NVG_CONTROL;
 	unsigned int pcodepoint = 0;
 
 	if (maxRows == 0) return 0;
@@ -2656,6 +2906,7 @@ int nvgTextBreakLines(NVGcontext* ctx, const char* string, const char* end, floa
 	fonsSetSize(ctx->fs, state->fontSize*scale);
 	fonsSetSpacing(ctx->fs, state->letterSpacing*scale);
 	fonsSetBlur(ctx->fs, state->fontBlur*scale);
+	fonsSetDilate(ctx->fs, state->fontDilate);
 	fonsSetAlign(ctx->fs, state->textAlign);
 	fonsSetFont(ctx->fs, state->fontId);
 
@@ -2673,19 +2924,20 @@ int nvgTextBreakLines(NVGcontext* ctx, const char* string, const char* end, floa
 			case 9:			// \t
 			case 11:		// \v
 			case 12:		// \f
-			case 32:		// space
-			case 0x00a0:	// NBSP
-				type = NVG_SPACE;
+				type = NVG_CONTROL;
 				break;
 			case 10:		// \n
-				type = pcodepoint == 13 ? NVG_SPACE : NVG_NEWLINE;
+				type = pcodepoint == 13 ? NVG_CONTROL : NVG_NEWLINE;
 				break;
 			case 13:		// \r
-				type = pcodepoint == 10 ? NVG_SPACE : NVG_NEWLINE;
+				type = pcodepoint == 10 ? NVG_CONTROL : NVG_NEWLINE;
 				break;
 			case 0x0085:	// NEL
 				type = NVG_NEWLINE;
 				break;
+            case 32:
+                type = NVG_SPACE;
+                break;
 			default:
 				if ((iter.codepoint >= 0x4E00 && iter.codepoint <= 0x9FFF) ||
 					(iter.codepoint >= 0x3000 && iter.codepoint <= 0x30FF) ||
@@ -2707,6 +2959,10 @@ int nvgTextBreakLines(NVGcontext* ctx, const char* string, const char* end, floa
 			rows[nrows].minx = rowMinX * invscale;
 			rows[nrows].maxx = rowMaxX * invscale;
 			rows[nrows].next = iter.next;
+			rows[nrows].size = rowSize+1;
+			lastWordSize = 0;
+			wordSize = 0;
+			rowSize = 0;
 			nrows++;
 			if (nrows >= maxRows)
 				return nrows;
@@ -2722,7 +2978,7 @@ int nvgTextBreakLines(NVGcontext* ctx, const char* string, const char* end, floa
 		} else {
 			if (rowStart == NULL) {
 				// Skip white space until the beginning of the line
-				if (type == NVG_CHAR || type == NVG_CJK_CHAR) {
+				if (type == NVG_CHAR || type == NVG_CJK_CHAR || type == NVG_SPACE) {
 					// The current char is the row so far
 					rowStartX = iter.x;
 					rowStart = iter.str;
@@ -2738,30 +2994,42 @@ int nvgTextBreakLines(NVGcontext* ctx, const char* string, const char* end, floa
 					breakWidth = 0.0;
 					breakMaxX = 0.0;
 				}
+				wordSize = 0;
+				lastWordSize = 0;
+				rowSize = 0;
 			} else {
 				float nextWidth = iter.nextx - rowStartX;
+				wordSize++;
 
 				// track last non-white space character
-				if (type == NVG_CHAR || type == NVG_CJK_CHAR) {
+				if (type == NVG_CHAR || type == NVG_CJK_CHAR || type == NVG_SPACE) {
 					rowEnd = iter.next;
 					rowWidth = iter.nextx - rowStartX;
 					rowMaxX = q.x1 - rowStartX;
 				}
 				// track last end of a word
-				if (((ptype == NVG_CHAR || ptype == NVG_CJK_CHAR) && type == NVG_SPACE) || type == NVG_CJK_CHAR) {
+				if (((ptype == NVG_CHAR || ptype == NVG_CJK_CHAR || ptype == NVG_SPACE) && type == NVG_CONTROL) ||
+                    ((ptype == NVG_CJK_CHAR || ptype == NVG_SPACE) && type == NVG_CHAR) ||
+                    type == NVG_CJK_CHAR || type == NVG_SPACE) {
 					breakEnd = iter.str;
 					breakWidth = rowWidth;
 					breakMaxX = rowMaxX;
 				}
 				// track last beginning of a word
-				if ((ptype == NVG_SPACE && (type == NVG_CHAR || type == NVG_CJK_CHAR)) || type == NVG_CJK_CHAR) {
-					wordStart = iter.str;
-					wordStartX = iter.x;
-					wordMinX = q.x0;
+				if (((type == NVG_CHAR || type == NVG_CJK_CHAR || type == NVG_SPACE) && ptype == NVG_CONTROL) ||
+                    ((ptype == NVG_CJK_CHAR || ptype == NVG_SPACE) && type == NVG_CHAR) ||
+                    type == NVG_CJK_CHAR || type == NVG_SPACE) {
+					// After a space, the word begins with the next character: a
+					// line broken there does not start with the space.
+					wordStart = type == NVG_SPACE ? iter.next : iter.str;
+					wordStartX = type == NVG_SPACE ? iter.nextx : iter.x;
+					wordMinX = type == NVG_SPACE ? iter.nextx : q.x0;
+                    lastWordSize += wordSize;
+                    wordSize = 0;
 				}
 
 				// Break to new line when a character is beyond break width.
-				if ((type == NVG_CHAR || type == NVG_CJK_CHAR) && nextWidth > breakRowWidth) {
+				if ((type == NVG_CHAR || type == NVG_CJK_CHAR || type == NVG_SPACE) && nextWidth > breakRowWidth) {
 					// The run length is too long, need to break to new line.
 					if (breakEnd == rowStart) {
 						// The current word is longer than the row length, just break it from here.
@@ -2771,6 +3039,8 @@ int nvgTextBreakLines(NVGcontext* ctx, const char* string, const char* end, floa
 						rows[nrows].minx = rowMinX * invscale;
 						rows[nrows].maxx = rowMaxX * invscale;
 						rows[nrows].next = iter.str;
+						rows[nrows].size = rowSize;
+						rowSize = 0;
 						nrows++;
 						if (nrows >= maxRows)
 							return nrows;
@@ -2791,6 +3061,10 @@ int nvgTextBreakLines(NVGcontext* ctx, const char* string, const char* end, floa
 						rows[nrows].minx = rowMinX * invscale;
 						rows[nrows].maxx = breakMaxX * invscale;
 						rows[nrows].next = wordStart;
+						rows[nrows].size = lastWordSize;
+						rowSize -= lastWordSize;
+						lastWordSize = 0;
+						wordSize = rowSize;
 						nrows++;
 						if (nrows >= maxRows)
 							return nrows;
@@ -2812,6 +3086,7 @@ int nvgTextBreakLines(NVGcontext* ctx, const char* string, const char* end, floa
 
 		pcodepoint = iter.codepoint;
 		ptype = type;
+		rowSize++;
 	}
 
 	// Break the line from the end of the last word, and start new line from the beginning of the new.
@@ -2822,13 +3097,160 @@ int nvgTextBreakLines(NVGcontext* ctx, const char* string, const char* end, floa
 		rows[nrows].minx = rowMinX * invscale;
 		rows[nrows].maxx = rowMaxX * invscale;
 		rows[nrows].next = end;
+		rows[nrows].size = rowSize;
 		nrows++;
 	}
 
 	return nrows;
 }
 
-float nvgTextBounds(NVGcontext* ctx, float x, float y, const char* string, const char* end, float* bounds)
+// Text measure cache. Layout measures the same strings in the same style
+// over and over (every Label, each time the screen is laid out): the bounds
+// are kept here, keyed by everything they depend on. The results are the
+// ones fontstash returns, so nothing drawn changes.
+#ifndef NVG_TEXT_CACHE_SETS
+#	define NVG_TEXT_CACHE_SETS 256
+#endif
+#define NVG_TEXT_CACHE_WAYS 4
+#define NVG_TEXT_CACHE_MAX_LEN 1024
+
+typedef struct NVGtextCacheKey {
+	int kind, fontId, align, len;
+	float size, spacing, blur, dilate, lineHeight, rowWidth, x, y, scale;
+} NVGtextCacheKey;
+
+typedef struct NVGtextCacheEntry {
+	NVGtextCacheKey key;
+	unsigned int hash;
+	char* text;
+	float bounds[4];
+	float advance;
+} NVGtextCacheEntry;
+
+typedef struct NVGtextCache {
+	NVGtextCacheEntry entries[NVG_TEXT_CACHE_SETS * NVG_TEXT_CACHE_WAYS];
+	unsigned int victim;
+} NVGtextCache;
+
+static void nvg__textCacheClear(NVGcontext* ctx)
+{
+	int i;
+	NVGtextCache* cache = ctx->textCache;
+	if (cache == NULL) return;
+	for (i = 0; i < NVG_TEXT_CACHE_SETS * NVG_TEXT_CACHE_WAYS; i++) {
+		free(cache->entries[i].text);
+		cache->entries[i].text = NULL;
+	}
+}
+
+static void nvg__textCacheDelete(NVGcontext* ctx)
+{
+	nvg__textCacheClear(ctx);
+	free(ctx->textCache);
+	ctx->textCache = NULL;
+}
+
+static unsigned int nvg__textCacheHash(const NVGtextCacheKey* key, const char* text, int len)
+{
+	unsigned int h = 2166136261u;
+	const unsigned char* p = (const unsigned char*)key;
+	int i;
+	for (i = 0; i < (int)sizeof(NVGtextCacheKey); i++) h = (h ^ p[i]) * 16777619u;
+	for (i = 0; i < len; i++) h = (h ^ (unsigned char)text[i]) * 16777619u;
+	return h;
+}
+
+// The key of a measure in the current state, 0 when it is not cached.
+static int nvg__textCacheKey(NVGcontext* ctx, NVGtextCacheKey* key, int kind, float x, float y, float rowWidth,
+							 const char* string, const char* end, float scale)
+{
+	NVGstate* state = nvg__getState(ctx);
+	size_t len;
+	if (ctx->textCacheOff || string == NULL) return 0;
+	len = end != NULL ? (size_t)(end - string) : strlen(string);
+	if (len > NVG_TEXT_CACHE_MAX_LEN) return 0;
+	memset(key, 0, sizeof(*key));
+	key->kind = kind;
+	key->fontId = state->fontId;
+	key->align = state->textAlign;
+	key->len = (int)len;
+	key->size = state->fontSize;
+	key->spacing = state->letterSpacing;
+	key->blur = state->fontBlur;
+	key->dilate = state->fontDilate;
+	key->lineHeight = kind == 2 ? state->lineHeight : 0.0f;
+	key->rowWidth = rowWidth;
+	key->x = x;
+	key->y = y;
+	key->scale = scale;
+	return 1;
+}
+
+static NVGtextCacheEntry* nvg__textCacheFind(NVGcontext* ctx, const NVGtextCacheKey* key, const char* string, unsigned int* hash)
+{
+	NVGtextCache* cache = ctx->textCache;
+	NVGtextCacheEntry* set;
+	int i;
+	*hash = nvg__textCacheHash(key, string, key->len);
+	if (cache == NULL) return NULL;
+	set = &cache->entries[(*hash % NVG_TEXT_CACHE_SETS) * NVG_TEXT_CACHE_WAYS];
+	for (i = 0; i < NVG_TEXT_CACHE_WAYS; i++) {
+		NVGtextCacheEntry* e = &set[i];
+		if (e->text != NULL && e->hash == *hash && memcmp(&e->key, key, sizeof(*key)) == 0
+			&& memcmp(e->text, string, key->len) == 0) {
+			ctx->textCacheHits++;
+			return e;
+		}
+	}
+	return NULL;
+}
+
+static void nvg__textCacheStore(NVGcontext* ctx, const NVGtextCacheKey* key, unsigned int hash, const char* string,
+								const float* bounds, float advance)
+{
+	NVGtextCacheEntry* set;
+	NVGtextCacheEntry* e = NULL;
+	char* text;
+	int i;
+	ctx->textCacheMisses++;
+	if (ctx->textCache == NULL) {
+		ctx->textCache = (NVGtextCache*)calloc(1, sizeof(NVGtextCache));
+		if (ctx->textCache == NULL) return;
+	}
+	set = &ctx->textCache->entries[(hash % NVG_TEXT_CACHE_SETS) * NVG_TEXT_CACHE_WAYS];
+	for (i = 0; i < NVG_TEXT_CACHE_WAYS && e == NULL; i++)
+		if (set[i].text == NULL) e = &set[i];
+	if (e == NULL) e = &set[ctx->textCache->victim++ % NVG_TEXT_CACHE_WAYS];
+	text = (char*)malloc(key->len + 1);
+	if (text == NULL) return;
+	memcpy(text, string, key->len);
+	text[key->len] = '\0';
+	free(e->text);
+	e->text = text;
+	e->key = *key;
+	e->hash = hash;
+	memcpy(e->bounds, bounds, sizeof(e->bounds));
+	e->advance = advance;
+}
+
+void nvgTextCacheEnable(NVGcontext* ctx, int enabled)
+{
+	ctx->textCacheOff = !enabled;
+	if (!enabled) nvg__textCacheClear(ctx);
+}
+
+void nvgTextCacheClear(NVGcontext* ctx)
+{
+	nvg__textCacheClear(ctx);
+}
+
+void nvgTextCacheStats(NVGcontext* ctx, int* hits, int* misses)
+{
+	if (hits != NULL) *hits = ctx->textCacheHits;
+	if (misses != NULL) *misses = ctx->textCacheMisses;
+}
+
+static float nvg__textBounds(NVGcontext* ctx, float x, float y, const char* string, const char* end, float* bounds)
 {
 	NVGstate* state = nvg__getState(ctx);
 	float scale = nvg__getFontScale(state) * ctx->devicePxRatio;
@@ -2840,6 +3262,7 @@ float nvgTextBounds(NVGcontext* ctx, float x, float y, const char* string, const
 	fonsSetSize(ctx->fs, state->fontSize*scale);
 	fonsSetSpacing(ctx->fs, state->letterSpacing*scale);
 	fonsSetBlur(ctx->fs, state->fontBlur*scale);
+	fonsSetDilate(ctx->fs, state->fontDilate);
 	fonsSetAlign(ctx->fs, state->textAlign);
 	fonsSetFont(ctx->fs, state->fontId);
 
@@ -2855,7 +3278,57 @@ float nvgTextBounds(NVGcontext* ctx, float x, float y, const char* string, const
 	return width * invscale;
 }
 
+float nvgTextBounds(NVGcontext* ctx, float x, float y, const char* string, const char* end, float* bounds)
+{
+	NVGstate* state = nvg__getState(ctx);
+	float scale = nvg__getFontScale(state) * ctx->devicePxRatio;
+	NVGtextCacheKey key;
+	NVGtextCacheEntry* hit;
+	unsigned int hash;
+	float measured[4], advance;
+
+	if (state->fontId == FONS_INVALID || !nvg__textCacheKey(ctx, &key, 1, x, y, 0.0f, string, end, scale)) {
+		ctx->textCacheMisses++;
+		return nvg__textBounds(ctx, x, y, string, end, bounds);
+	}
+	hit = nvg__textCacheFind(ctx, &key, string, &hash);
+	if (hit != NULL) {
+		if (bounds != NULL) memcpy(bounds, hit->bounds, sizeof(hit->bounds));
+		return hit->advance;
+	}
+	advance = nvg__textBounds(ctx, x, y, string, end, measured);
+	nvg__textCacheStore(ctx, &key, hash, string, measured, advance);
+	if (bounds != NULL) memcpy(bounds, measured, sizeof(measured));
+	return advance;
+}
+
+static void nvg__textBoxBounds(NVGcontext* ctx, float x, float y, float breakRowWidth, const char* string, const char* end, float* bounds);
+
 void nvgTextBoxBounds(NVGcontext* ctx, float x, float y, float breakRowWidth, const char* string, const char* end, float* bounds)
+{
+	NVGstate* state = nvg__getState(ctx);
+	float scale = nvg__getFontScale(state) * ctx->devicePxRatio;
+	NVGtextCacheKey key;
+	NVGtextCacheEntry* hit;
+	unsigned int hash;
+	float measured[4];
+
+	if (state->fontId == FONS_INVALID || !nvg__textCacheKey(ctx, &key, 2, x, y, breakRowWidth, string, end, scale)) {
+		ctx->textCacheMisses++;
+		nvg__textBoxBounds(ctx, x, y, breakRowWidth, string, end, bounds);
+		return;
+	}
+	hit = nvg__textCacheFind(ctx, &key, string, &hash);
+	if (hit != NULL) {
+		if (bounds != NULL) memcpy(bounds, hit->bounds, sizeof(hit->bounds));
+		return;
+	}
+	nvg__textBoxBounds(ctx, x, y, breakRowWidth, string, end, measured);
+	nvg__textCacheStore(ctx, &key, hash, string, measured, 0.0f);
+	if (bounds != NULL) memcpy(bounds, measured, sizeof(measured));
+}
+
+static void nvg__textBoxBounds(NVGcontext* ctx, float x, float y, float breakRowWidth, const char* string, const char* end, float* bounds)
 {
 	NVGstate* state = nvg__getState(ctx);
 	NVGtextRow rows[2];
@@ -2863,7 +3336,7 @@ void nvgTextBoxBounds(NVGcontext* ctx, float x, float y, float breakRowWidth, co
 	float invscale = 1.0f / scale;
 	int nrows = 0, i;
 	int oldAlign = state->textAlign;
-	int halign = state->textAlign & (NVG_ALIGN_LEFT | NVG_ALIGN_CENTER | NVG_ALIGN_RIGHT);
+	int haling = state->textAlign & (NVG_ALIGN_LEFT | NVG_ALIGN_CENTER | NVG_ALIGN_RIGHT);
 	int valign = state->textAlign & (NVG_ALIGN_TOP | NVG_ALIGN_MIDDLE | NVG_ALIGN_BOTTOM | NVG_ALIGN_BASELINE);
 	float lineh = 0, rminy = 0, rmaxy = 0;
 	float minx, miny, maxx, maxy;
@@ -2884,6 +3357,7 @@ void nvgTextBoxBounds(NVGcontext* ctx, float x, float y, float breakRowWidth, co
 	fonsSetSize(ctx->fs, state->fontSize*scale);
 	fonsSetSpacing(ctx->fs, state->letterSpacing*scale);
 	fonsSetBlur(ctx->fs, state->fontBlur*scale);
+	fonsSetDilate(ctx->fs, state->fontDilate);
 	fonsSetAlign(ctx->fs, state->textAlign);
 	fonsSetFont(ctx->fs, state->fontId);
 	fonsLineBounds(ctx->fs, 0, &rminy, &rmaxy);
@@ -2895,11 +3369,11 @@ void nvgTextBoxBounds(NVGcontext* ctx, float x, float y, float breakRowWidth, co
 			NVGtextRow* row = &rows[i];
 			float rminx, rmaxx, dx = 0;
 			// Horizontal bounds
-			if (halign & NVG_ALIGN_LEFT)
+			if (haling & NVG_ALIGN_LEFT)
 				dx = 0;
-			else if (halign & NVG_ALIGN_CENTER)
+			else if (haling & NVG_ALIGN_CENTER)
 				dx = breakRowWidth*0.5f - row->width*0.5f;
-			else if (halign & NVG_ALIGN_RIGHT)
+			else if (haling & NVG_ALIGN_RIGHT)
 				dx = breakRowWidth - row->width;
 			rminx = x + row->minx + dx;
 			rmaxx = x + row->maxx + dx;
@@ -2935,6 +3409,7 @@ void nvgTextMetrics(NVGcontext* ctx, float* ascender, float* descender, float* l
 	fonsSetSize(ctx->fs, state->fontSize*scale);
 	fonsSetSpacing(ctx->fs, state->letterSpacing*scale);
 	fonsSetBlur(ctx->fs, state->fontBlur*scale);
+	fonsSetDilate(ctx->fs, state->fontDilate);
 	fonsSetAlign(ctx->fs, state->textAlign);
 	fonsSetFont(ctx->fs, state->fontId);
 
@@ -2945,5 +3420,11 @@ void nvgTextMetrics(NVGcontext* ctx, float* ascender, float* descender, float* l
 		*descender *= invscale;
 	if (lineh != NULL)
 		*lineh *= invscale;
+}
+
+void nvgFontQuality(NVGcontext* ctx, float quality)
+{
+    NVGstate* state = nvg__getState(ctx);
+    state->fontQuality = quality;
 }
 // vim: ft=c nu noet ts=4

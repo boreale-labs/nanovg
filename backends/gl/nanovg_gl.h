@@ -99,6 +99,10 @@ enum NVGimageFlagsGL {
 	NVG_IMAGE_NODELETE			= 1<<16,	// Do not delete GL texture handle.
 };
 
+#ifdef PS4
+#include <nanovg_ps4.h>
+#endif
+
 #ifdef __cplusplus
 }
 #endif
@@ -165,6 +169,8 @@ enum GLNVGcallType {
 	GLNVG_CONVEXFILL,
 	GLNVG_STROKE,
 	GLNVG_TRIANGLES,
+	GLNVG_CONVEXFILL_STENCIL,
+	GLNVG_CONVEXFILL_STENCIL_CLEAR,
 };
 
 struct GLNVGcall {
@@ -441,6 +447,10 @@ static int glnvg__createShader(GLNVGshader* shader, const char* name, const char
 	prog = glCreateProgram();
 	vert = glCreateShader(GL_VERTEX_SHADER);
 	frag = glCreateShader(GL_FRAGMENT_SHADER);
+#ifdef PS4
+        glShaderBinary(1, &vert, 2, PS4_SHADER_VERT, PS4_SHADER_VERT_LENGTH);
+        glShaderBinary(1, &frag, 2, PS4_SHADER_FRAG, PS4_SHADER_FRAG_LENGTH);
+#else
 	str[2] = vshader;
 	glShaderSource(vert, 3, str, 0);
 	str[2] = fshader;
@@ -459,6 +469,7 @@ static int glnvg__createShader(GLNVGshader* shader, const char* name, const char
 		glnvg__dumpShaderError(frag, name, "frag");
 		return 0;
 	}
+#endif
 
 	glAttachShader(prog, vert);
 	glAttachShader(prog, frag);
@@ -652,6 +663,9 @@ static int glnvg__renderCreate(void* uptr)
 		"#endif\n"
 		"		if (texType == 1) color = vec4(color.xyz*color.w,color.w);"
 		"		if (texType == 2) color = vec4(color.x);"
+#ifndef __PSV__
+		"		if (texType == 3 && color.a == 1.0) discard;"
+#endif
 		"		// Apply color tint and alpha.\n"
 		"		color *= innerCol;\n"
 		"		// Combine alpha\n"
@@ -955,12 +969,18 @@ static int glnvg__convertPaint(GLNVGcontext* gl, GLNVGfragUniforms* frag, NVGpai
 
 		#if NANOVG_GL_USE_UNIFORMBUFFER
 		if (tex->type == NVG_TEXTURE_RGBA)
-			frag->texType = (tex->flags & NVG_IMAGE_PREMULTIPLIED) ? 0 : 1;
+			if (scissor->stencilFlag)
+				frag->texType = 3;
+			else
+				frag->texType = (tex->flags & NVG_IMAGE_PREMULTIPLIED) ? 0 : 1;
 		else
 			frag->texType = 2;
 		#else
 		if (tex->type == NVG_TEXTURE_RGBA)
-			frag->texType = (tex->flags & NVG_IMAGE_PREMULTIPLIED) ? 0.0f : 1.0f;
+			if (scissor->stencilFlag)
+				frag->texType = 3.0f;
+			else
+				frag->texType = (tex->flags & NVG_IMAGE_PREMULTIPLIED) ? 0.0f : 1.0f;
 		else
 			frag->texType = 2.0f;
 		#endif
@@ -1067,6 +1087,26 @@ static void glnvg__convexFill(GLNVGcontext* gl, GLNVGcall* call)
 			glDrawArrays(GL_TRIANGLE_STRIP, paths[i].strokeOffset, paths[i].strokeCount);
 		}
 	}
+}
+
+static void glnvg__convexFillStencil(GLNVGcontext* gl, GLNVGcall* call)
+{
+	glEnable(GL_STENCIL_TEST);
+	glnvg__stencilFunc(gl, GL_ALWAYS, 1, 0xFF);
+	glStencilOp(GL_REPLACE, GL_REPLACE, GL_REPLACE);
+	glColorMask(GL_FALSE, GL_FALSE, GL_FALSE, GL_FALSE);
+
+	glnvg__convexFill(gl, call);
+
+	glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+    glnvg__stencilFunc(gl, GL_EQUAL, 0, 0xFF);
+	glStencilOp(GL_KEEP, GL_KEEP, GL_KEEP);
+}
+
+static void glnvg__convexFillStencilClear(GLNVGcontext* gl, GLNVGcall* call)
+{
+	glClear(GL_STENCIL_BUFFER_BIT);
+	glDisable(GL_STENCIL_TEST);
 }
 
 static void glnvg__stroke(GLNVGcontext* gl, GLNVGcall* call)
@@ -1246,6 +1286,10 @@ static void glnvg__renderFlush(void* uptr)
 				glnvg__stroke(gl, call);
 			else if (call->type == GLNVG_TRIANGLES)
 				glnvg__triangles(gl, call);
+			else if (call->type == GLNVG_CONVEXFILL_STENCIL)
+				glnvg__convexFillStencil(gl, call);
+			else if (call->type == GLNVG_CONVEXFILL_STENCIL_CLEAR)
+				glnvg__convexFillStencilClear(gl, call);
 		}
 
 		glDisableVertexAttribArray(0);
@@ -1374,7 +1418,12 @@ static void glnvg__renderFill(void* uptr, NVGpaint* paint, NVGcompositeOperation
 
 	if (npaths == 1 && paths[0].convex)
 	{
-		call->type = GLNVG_CONVEXFILL;
+		if (scissor->stencilFlag == NVG_STENCIL_DEFAULT)
+			call->type = GLNVG_CONVEXFILL;
+		else if (scissor->stencilFlag == NVG_STENCIL_ENABLE)
+			call->type = GLNVG_CONVEXFILL_STENCIL;
+		else if (scissor->stencilFlag == NVG_STENCIL_CLEAR)
+			call->type = GLNVG_CONVEXFILL_STENCIL_CLEAR;
 		call->triangleCount = 0;	// Bounding box fill quad not needed for convex fill
 	}
 
