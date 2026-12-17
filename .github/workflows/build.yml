@@ -1,8 +1,10 @@
 name: build
 
 # The core compiles with GCC and Clang, in C99 and in C++ (Aurore includes it from C++).
-# Backends and examples need a GPU API or a console toolchain: their jobs arrive with the
-# backends (lot N1), so this one stays on what builds everywhere.
+# The GL backend compiles against the system's GL headers (no context needed), and the
+# deko3d shaders are checked against the hashes of their prebuilt binaries. The other
+# backends (deko3d, GXM, citro3d, PS4, SDL_GPU) need a console toolchain or SDL3: Aurore
+# builds them for now (see docs/ for the plan).
 on:
   pull_request:
   push:
@@ -31,3 +33,33 @@ jobs:
         run: ${{ matrix.cc }} -std=c99 -Wall -Isrc -c src/nanovg.c -o /dev/null
       - name: Compile nanovg.c (as C++)
         run: ${{ matrix.cc }} -x c++ -std=c++17 -Wall -Isrc -c src/nanovg.c -o /dev/null
+
+  gl:
+    name: GL backend (${{ matrix.cc }}, ${{ matrix.api }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    strategy:
+      fail-fast: false
+      matrix:
+        cc: [ gcc, clang ]
+        api: [ CHECK_GL2, CHECK_GL3 ]
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+      - name: Install the GL headers
+        run: sudo apt-get install -y --no-install-recommends libgl-dev
+      - name: Compile the GL backend
+        run: ${{ matrix.cc }} -std=c99 -Wall -D${{ matrix.api }} -Isrc -Ibackends/gl -c ci/gl_compile.c -o /dev/null
+
+  shaders:
+    name: deko3d shaders match their prebuilt binaries
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+      - name: Compare the GLSL hashes
+        working-directory: shaders/deko3d
+        run: |
+          for f in *.glsl; do
+            echo "$(cat "prebuilt/$f.sha256")  $f" | sha256sum --check
+            test -s "prebuilt/${f%.glsl}.dksh"
+          done

@@ -87,7 +87,7 @@ extern "C"
 #include <unordered_map>
 #include <vector>
 
-// Made by library/CMakeLists.txt from nanovg_citro3d.v.pica (picasso)
+// Made by the build from shaders/citro3d/nanovg_citro3d.v.pica (picasso)
 #include "nanovg_citro3d_aa.h"
 #include "nanovg_citro3d_shbin.h"
 

@@ -1,4 +1,4 @@
-#include <nanovg/dk_renderer.hpp>
+#include "dk_renderer.hpp"
 
 #include <algorithm>
 #include <stdarg.h>

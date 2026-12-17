@@ -2,7 +2,7 @@
 ** Sample Framework for deko3d Applications
 **   CShader.cpp: Utility class for loading shaders from the filesystem
 */
-#include <nanovg/framework/CShader.h>
+#include "CShader.h"
 #include <cstring>
 #include <cstdlib>
 

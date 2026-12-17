@@ -45,8 +45,16 @@ instead of a copy per project. It lands in steps, one pull request each:
 ## 📖 Documentation
 
 The upstream README, which documents the API, is kept in
-[`docs/upstream-readme.md`](docs/upstream-readme.md). The sources are in
-[`src/`](src/) and the examples in [`example/`](example/).
+[`docs/upstream-readme.md`](docs/upstream-readme.md). The layout:
+
+| Folder | Content |
+|---|---|
+| [`src/`](src/) | The core: `nanovg.c`/`nanovg.h`, `fontstash.h` and the stb headers |
+| [`backends/`](backends/) | One folder per renderer: `gl`, `deko3d` (Switch), `gxm` (Vita), `citro3d` (3DS), `ps4`, `sdlgpu` (SDL_GPU: Vulkan, Metal, Direct3D 12) |
+| [`shaders/`](shaders/) | The shader sources of the backends, and the prebuilt deko3d binaries with the hash of their GLSL |
+| [`example/`](example/) | The upstream examples (GL) |
+
+A backend header is used with `src/` on the include path, plus its own folder.
 
 ## 🤝 Contributing
 
