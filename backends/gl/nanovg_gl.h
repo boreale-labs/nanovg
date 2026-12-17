@@ -139,8 +139,6 @@ enum GLNVGuniformBindings {
 
 struct GLNVGshader {
 	GLuint prog;
-	GLuint frag;
-	GLuint vert;
 	GLint loc[GLNVG_MAX_LOCS];
 };
 typedef struct GLNVGshader GLNVGshader;
@@ -485,8 +483,9 @@ static int glnvg__createShader(GLNVGshader* shader, const char* name, const char
 	}
 
 	shader->prog = prog;
-	shader->vert = vert;
-	shader->frag = frag;
+
+    glDeleteShader(vert);
+    glDeleteShader(frag);
 
 	return 1;
 }
@@ -495,10 +494,6 @@ static void glnvg__deleteShader(GLNVGshader* shader)
 {
 	if (shader->prog != 0)
 		glDeleteProgram(shader->prog);
-	if (shader->vert != 0)
-		glDeleteShader(shader->vert);
-	if (shader->frag != 0)
-		glDeleteShader(shader->frag);
 }
 
 static void glnvg__getUniforms(GLNVGshader* shader)
@@ -1220,9 +1215,10 @@ static void glnvg__renderFlush(void* uptr)
 {
 	GLNVGcontext* gl = (GLNVGcontext*)uptr;
 	int i;
-
+	
 	if (gl->ncalls > 0) {
-
+		GLuint lastProgram = 0;
+		glGetIntegerv(GL_CURRENT_PROGRAM, (GLint*)&lastProgram);
 		// Setup require GL state.
 		glUseProgram(gl->shader.prog);
 
@@ -1299,7 +1295,7 @@ static void glnvg__renderFlush(void* uptr)
 #endif
 		glDisable(GL_CULL_FACE);
 			glBindBuffer(GL_ARRAY_BUFFER, 0);
-		glUseProgram(0);
+		glUseProgram(lastProgram);
 		glnvg__bindTexture(gl, 0);
 	}
 

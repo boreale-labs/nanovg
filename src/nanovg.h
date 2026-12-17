@@ -227,6 +227,10 @@ NVGcolor nvgHSL(float h, float s, float l);
 // HSL values are all in range [0..1], alpha in range [0..255]
 NVGcolor nvgHSLA(float h, float s, float l, unsigned char a);
 
+// Returns a color value from input color with format 0xAARRGGBB
+NVGcolor nvgColorHex(unsigned int color);
+
+
 //
 // State Handling
 //
@@ -336,6 +340,9 @@ void nvgScale(NVGcontext* ctx, float x, float y);
 // There should be space for 6 floats in the return buffer for the values a-f.
 void nvgCurrentTransform(NVGcontext* ctx, float* xform);
 
+// Restore current transformation matrix from specified buffer.
+// See also nvgCurrentTransform()
+void nvgSetTransform(NVGcontext* ctx, const float* xform);
 
 // The following functions can be used to make calculations on 2x3 transformation matrices.
 // A 2x3 matrix is represented as float[6].

@@ -579,6 +579,25 @@ NVGcolor nvgHSLA(float h, float s, float l, unsigned char a)
 	return col;
 }
 
+NVGcolor nvgColorHex(unsigned int color)
+{
+	// input format 0xAARRGGBB
+	float b = (float)(0x000000FF & color) / 255.f;
+	color = color >> 8;
+	float g = (float)(0x000000FF & color) / 255.f;
+	color = color >> 8;
+	float r = (float)(0x000000FF & color) / 255.f;
+	color = color >> 8;
+	float a = (float)(0x000000FF & color) / 255.f;
+
+	NVGcolor nvgColor;
+	nvgColor.r = r;
+	nvgColor.g = g;
+	nvgColor.b = b;
+	nvgColor.a = a;
+	return nvgColor;
+}
+
 void nvgTransformIdentity(float* t)
 {
 	t[0] = 1.0f; t[1] = 0.0f;
@@ -828,6 +847,13 @@ void nvgCurrentTransform(NVGcontext* ctx, float* xform)
 	NVGstate* state = nvg__getState(ctx);
 	if (xform == NULL) return;
 	memcpy(xform, state->xform, sizeof(float)*6);
+}
+
+void nvgSetTransform(NVGcontext* ctx, const float* xform)
+{
+	NVGstate* state = nvg__getState(ctx);
+	if (xform == NULL) return;
+	memcpy(state->xform, xform, sizeof(float)*6);
 }
 
 void nvgStrokeColor(NVGcontext* ctx, NVGcolor color)
@@ -2293,6 +2319,52 @@ void nvgRoundedRectVarying(NVGcontext* ctx, float x, float y, float w, float h, 
 	}
 }
 
+void nvgRoundedRectEllipse(struct NVGcontext* ctx, float x, float y, float w, float h, float rw, float rh)
+{
+	if (rw < 0.1f || rh < 0.1f) {
+		nvgRect(ctx, x, y, w, h);
+		return;
+	}
+	else {
+		float vals[] = {
+			NVG_MOVETO, x + rw, y,
+			NVG_LINETO, x + w - rw, y,
+			NVG_BEZIERTO, x + w - rw*(1 - NVG_KAPPA90), y, x + w, y + rh*(1 - NVG_KAPPA90), x + w, y + rh,
+			NVG_LINETO, x + w, y + h - rh,
+			NVG_BEZIERTO, x + w, y + h - rh*(1 - NVG_KAPPA90), x + w - rw*(1 - NVG_KAPPA90), y + h, x + w - rw, y + h,
+			NVG_LINETO, x + rw, y + h,
+			NVG_BEZIERTO, x + rw*(1 - NVG_KAPPA90), y + h, x, y + h - rh*(1 - NVG_KAPPA90), x, y + h - rh,
+			NVG_LINETO, x, y + rh,
+			NVG_BEZIERTO, x, y + rh*(1 - NVG_KAPPA90), x + rw*(1 - NVG_KAPPA90), y, x + rw, y,
+			NVG_CLOSE
+		};
+		nvg__appendCommands(ctx, vals, NVG_COUNTOF(vals));
+	}
+}
+
+void nvgRoundedRectComplex(struct NVGcontext* ctx, float x, float y, float w, float h, float tl, float tr, float bl, float br)
+{
+	if (tl < 0.1f && tr < 0.1f && bl < 0.1f && br < 0.1f) {
+		nvgRect(ctx, x, y, w, h);
+		return;
+	}
+	else {
+		float vals[] = {
+			NVG_MOVETO, x + tl, y,
+			NVG_LINETO, x + w - tr, y,
+			NVG_BEZIERTO, x + w - tr*(1 - NVG_KAPPA90), y, x + w, y + tr*(1 - NVG_KAPPA90), x + w, y + tr,
+			NVG_LINETO, x + w, y + h - br,
+			NVG_BEZIERTO, x + w, y + h - br*(1 - NVG_KAPPA90), x + w - br*(1 - NVG_KAPPA90), y + h, x + w - br, y + h,
+			NVG_LINETO, x + bl, y + h,
+			NVG_BEZIERTO, x + bl*(1 - NVG_KAPPA90), y + h, x, y + h - bl*(1 - NVG_KAPPA90), x, y + h - bl,
+			NVG_LINETO, x, y + tl,
+			NVG_BEZIERTO, x, y + tl*(1 - NVG_KAPPA90), x + tl*(1 - NVG_KAPPA90), y, x + tl, y,
+			NVG_CLOSE
+		};
+		nvg__appendCommands(ctx, vals, NVG_COUNTOF(vals));
+	}
+}
+
 void nvgEllipse(NVGcontext* ctx, float cx, float cy, float rx, float ry)
 {
 	float vals[] = {
@@ -2850,7 +2922,7 @@ int nvgTextGlyphPositions(NVGcontext* ctx, float x, float y, const char* string,
 		}
 		prevIter = iter;
 		positions[npos].str = iter.str;
-		positions[npos].x = iter.x * invscale;
+		positions[npos].x = (iter.x + iter.kern_adjust) * invscale;
 		positions[npos].minx = nvg__minf(iter.x, q.x0) * invscale;
 		positions[npos].maxx = nvg__maxf(iter.nextx, q.x1) * invscale;
 		npos++;
