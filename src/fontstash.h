@@ -1621,7 +1621,7 @@ static int fons__resetColorAtlas(FONScontext* stash)
 		stash->cwidth = stash->cheight = FONS_COLOR_ATLAS_SIZE;
 		stash->catlas = fons__allocAtlas(stash->cwidth, stash->cheight, FONS_INIT_ATLAS_NODES);
 		if (stash->catlas == NULL) return 0;
-		stash->ctexData = (unsigned char*)malloc(stash->cwidth * stash->cheight * 4);
+		stash->ctexData = (unsigned char*)malloc((size_t)stash->cwidth * stash->cheight * 4);
 		if (stash->ctexData == NULL) {
 			fons__deleteAtlas(stash->catlas);
 			stash->catlas = NULL;
@@ -1630,7 +1630,7 @@ static int fons__resetColorAtlas(FONScontext* stash)
 	} else {
 		fons__atlasReset(stash->catlas, stash->cwidth, stash->cheight);
 	}
-	memset(stash->ctexData, 0, stash->cwidth * stash->cheight * 4);
+	memset(stash->ctexData, 0, (size_t)stash->cwidth * stash->cheight * 4);
 	stash->cdirtyRect[0] = 0;
 	stash->cdirtyRect[1] = 0;
 	stash->cdirtyRect[2] = stash->cwidth;
