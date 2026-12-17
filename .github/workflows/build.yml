@@ -3,8 +3,10 @@ name: build
 # The core compiles with GCC and Clang, in C99 and in C++ (Aurore includes it from C++).
 # The GL backend compiles against the system's GL headers (no context needed), and the
 # deko3d shaders are checked against the hashes of their prebuilt binaries. The other
-# backends (deko3d, GXM, citro3d, PS4, SDL_GPU) need a console toolchain or SDL3: Aurore
-# builds them for now (see docs/ for the plan).
+# backends compile too, in the SDK images Aurore uses (ci/CMakeLists.txt, one backend per
+# configure): SDL_GPU with SDL3's headers, deko3d, citro3d and GXM with devkitA64,
+# devkitARM and vitasdk, PS4's shader arrays with the host compiler. Compile only: nothing
+# is linked or run.
 on:
   pull_request:
   push:
@@ -63,3 +65,69 @@ jobs:
             echo "$(cat "prebuilt/$f.sha256")  $f" | sha256sum --check
             test -s "prebuilt/${f%.glsl}.dksh"
           done
+
+  sdlgpu:
+    name: SDL_GPU backend
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+      - name: Install SDL3's headers
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends cmake libsdl3-dev
+      - name: Compile the SDL_GPU backend (C++23)
+        run: |
+          cmake -S ci -B build -DNANOVG_BACKEND=sdlgpu
+          cmake --build build
+
+  ps4:
+    name: PS4 shader arrays
+    runs-on: ubuntu-26.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+      - name: Compile nanovg_ps4.c (C99, then C++23)
+        run: |
+          gcc -std=c99 -Wall -Ibackends/ps4 -c backends/ps4/nanovg_ps4.c -o /dev/null
+          cmake -S ci -B build -DNANOVG_BACKEND=ps4
+          cmake --build build
+
+  deko3d:
+    name: deko3d backend (devkitA64)
+    runs-on: ubuntu-26.04
+    timeout-minutes: 15
+    container:
+      image: devkitpro/devkita64:20260219@sha256:1fc388c3a0d34bd2045a6dadcb1020e069d5f876a187fd705de14b4440c00282
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+      - name: Compile the deko3d backend (C++23)
+        run: |
+          cmake -S ci -B build -DNANOVG_BACKEND=deko3d \
+            -DCMAKE_TOOLCHAIN_FILE=/opt/devkitpro/cmake/Switch.cmake
+          cmake --build build
+
+  citro3d:
+    name: citro3d backend (devkitARM)
+    runs-on: ubuntu-26.04
+    timeout-minutes: 15
+    container:
+      image: devkitpro/devkitarm:20260610@sha256:15b79ce75822c289538d8153da5fa7aafe5e6adc32ad8a575a197beca0f0761b
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+      - name: Assemble the shader and compile the citro3d backend (C++23)
+        run: |
+          cmake -S ci -B build -DNANOVG_BACKEND=citro3d \
+            -DCMAKE_TOOLCHAIN_FILE=/opt/devkitpro/cmake/3DS.cmake
+          cmake --build build
+
+  gxm:
+    name: GXM backend (vitasdk)
+    runs-on: ubuntu-26.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+      - name: Compile the GXM backend (C++23)
+        run: |
+          docker run --rm -v "$(pwd):/src" vitasdk/vitasdk@sha256:61c173463b3d10d71464b6fc591f1fe1018736bf2e321e6852db06612eb05b07 sh -c '
+            cmake -S /src/ci -B /tmp/build -DNANOVG_BACKEND=gxm \
+              -DCMAKE_TOOLCHAIN_FILE=$VITASDK/share/vita.toolchain.cmake &&
+            cmake --build /tmp/build'
