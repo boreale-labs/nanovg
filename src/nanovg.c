@@ -163,6 +163,16 @@ struct NVGcontext {
 	int textCacheOff;
 	int textCacheHits, textCacheMisses;
 	int colorFontImage;
+	// Triangle calls (text) waiting to be merged: consecutive calls with the same
+	// paint, composite operation, scissor and fringe become one backend call.
+	NVGpaint batchPaint;
+	NVGcompositeOperationState batchComposite;
+	NVGscissor batchScissor;
+	float batchFringe;
+	NVGvertex* batchVerts;
+	int batchNverts, batchCverts;
+	int batchedCalls;
+	int mergedCalls;
 };
 
 static void nvg__textCacheClear(NVGcontext* ctx);
@@ -383,6 +393,7 @@ void nvgDeleteInternal(NVGcontext* ctx)
 	int i;
 	if (ctx == NULL) return;
 	if (ctx->commands != NULL) free(ctx->commands);
+	if (ctx->batchVerts != NULL) free(ctx->batchVerts);
 	if (ctx->cache != NULL) nvg__deletePathCache(ctx->cache);
 	nvg__textCacheDelete(ctx);
 
@@ -423,6 +434,61 @@ int nvgDebugGetAtlasResets(NVGcontext* ctx)
 	return ctx->atlasResets;
 }
 
+#define NVG_BATCH_MAX_VERTS 65536
+
+// Sends the merged triangles to the backend. Called before any other backend
+// draw call, so that the drawing order is kept.
+static void nvg__flushBatch(NVGcontext* ctx)
+{
+	if (ctx->batchNverts > 0) {
+		ctx->params.renderTriangles(ctx->params.userPtr, &ctx->batchPaint, ctx->batchComposite,
+									&ctx->batchScissor, ctx->batchVerts, ctx->batchNverts, ctx->batchFringe);
+		ctx->batchNverts = 0;
+	}
+}
+
+// Queues a triangle call; it is merged with the previous one when everything but
+// the vertices is equal. Returns 1 when the call counts as a new backend draw.
+static int nvg__queueTriangles(NVGcontext* ctx, const NVGpaint* paint, NVGcompositeOperationState comp,
+							   const NVGscissor* scissor, const NVGvertex* verts, int nverts, float fringe)
+{
+	int isNew = 1;
+	if (ctx->batchNverts > 0) {
+		if (memcmp(&ctx->batchPaint, paint, sizeof(NVGpaint)) == 0 &&
+			memcmp(&ctx->batchComposite, &comp, sizeof(comp)) == 0 &&
+			memcmp(&ctx->batchScissor, scissor, sizeof(NVGscissor)) == 0 &&
+			ctx->batchFringe == fringe &&
+			ctx->batchNverts + nverts <= NVG_BATCH_MAX_VERTS)
+			isNew = 0;
+		else
+			nvg__flushBatch(ctx);
+	}
+	if (ctx->batchNverts + nverts > ctx->batchCverts) {
+		int cverts = ctx->batchCverts > 0 ? ctx->batchCverts : 1024;
+		NVGvertex* nv;
+		while (cverts < ctx->batchNverts + nverts) cverts *= 2;
+		nv = (NVGvertex*)realloc(ctx->batchVerts, sizeof(NVGvertex) * cverts);
+		if (nv == NULL) { // no memory: draw as is
+			nvg__flushBatch(ctx);
+			ctx->params.renderTriangles(ctx->params.userPtr, (NVGpaint*)paint, comp, (NVGscissor*)scissor, verts, nverts, fringe);
+			return 1;
+		}
+		ctx->batchVerts = nv;
+		ctx->batchCverts = cverts;
+	}
+	if (ctx->batchNverts == 0) {
+		ctx->batchPaint = *paint;
+		ctx->batchComposite = comp;
+		ctx->batchScissor = *scissor;
+		ctx->batchFringe = fringe;
+	}
+	memcpy(&ctx->batchVerts[ctx->batchNverts], verts, sizeof(NVGvertex) * nverts);
+	ctx->batchNverts += nverts;
+	ctx->batchedCalls++;
+	if (!isNew) ctx->mergedCalls++;
+	return isNew;
+}
+
 void nvgBeginFrame(NVGcontext* ctx, float windowWidth, float windowHeight, float devicePixelRatio)
 {
 /*	printf("Tris: draws:%d  fill:%d  stroke:%d  text:%d  TOT:%d\n",
@@ -442,10 +508,13 @@ void nvgBeginFrame(NVGcontext* ctx, float windowWidth, float windowHeight, float
 	ctx->strokeTriCount = 0;
 	ctx->textTriCount = 0;
 	ctx->textTextureDirty = 0;
+	ctx->batchedCalls = 0;
+	ctx->mergedCalls = 0;
 }
 
 void nvgCancelFrame(NVGcontext* ctx)
 {
+	ctx->batchNverts = 0;
 	ctx->params.renderCancel(ctx->params.userPtr);
 }
 
@@ -456,6 +525,7 @@ void nvgEndFrame(NVGcontext* ctx)
 		ctx->textTextureDirty=0;
 	}
 
+	nvg__flushBatch(ctx);
 	ctx->params.renderFlush(ctx->params.userPtr);
 	if (ctx->fontImageIdx != 0) {
 		int fontImage = ctx->fontImages[ctx->fontImageIdx];
@@ -2422,6 +2492,7 @@ void nvgFill(NVGcontext* ctx)
 	fillPaint.innerColor.a *= state->alpha;
 	fillPaint.outerColor.a *= state->alpha;
 
+	nvg__flushBatch(ctx);
 	ctx->params.renderFill(ctx->params.userPtr, &fillPaint, state->compositeOperation, &state->scissor, ctx->fringeWidth,
 						   ctx->cache->bounds, ctx->cache->paths, ctx->cache->npaths);
 
@@ -2464,6 +2535,7 @@ void nvgStroke(NVGcontext* ctx)
 	else
 		nvg__expandStroke(ctx, strokeWidth*0.5f, 0.0f, state->lineCap, state->lineJoin, state->miterLimit);
 
+	nvg__flushBatch(ctx);
 	ctx->params.renderStroke(ctx->params.userPtr, &strokePaint, state->compositeOperation, &state->scissor, ctx->fringeWidth,
 							 strokeWidth, ctx->cache->paths, ctx->cache->npaths);
 
@@ -2655,9 +2727,8 @@ static void nvg__renderText(NVGcontext* ctx, NVGvertex* verts, int nverts)
 	paint.innerColor.a *= state->alpha;
 	paint.outerColor.a *= state->alpha;
 
-	ctx->params.renderTriangles(ctx->params.userPtr, &paint, state->compositeOperation, &state->scissor, verts, nverts, ctx->fringeWidth);
-
-	ctx->drawCallCount++;
+	if (nvg__queueTriangles(ctx, &paint, state->compositeOperation, &state->scissor, verts, nverts, ctx->fringeWidth))
+		ctx->drawCallCount++;
 	ctx->textTriCount += nverts/3;
 }
 
@@ -2679,9 +2750,8 @@ static void nvg__renderColorText(NVGcontext* ctx, NVGvertex* verts, int nverts)
 	paint.image = ctx->colorFontImage;
 	paint.innerColor = paint.outerColor = nvgRGBAf(1.0f, 1.0f, 1.0f, alpha);
 
-	ctx->params.renderTriangles(ctx->params.userPtr, &paint, state->compositeOperation, &state->scissor, verts, nverts, ctx->fringeWidth);
-
-	ctx->drawCallCount++;
+	if (nvg__queueTriangles(ctx, &paint, state->compositeOperation, &state->scissor, verts, nverts, ctx->fringeWidth))
+		ctx->drawCallCount++;
 	ctx->textTriCount += nverts/3;
 }
 

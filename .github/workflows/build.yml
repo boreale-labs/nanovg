@@ -35,6 +35,10 @@ jobs:
         run: ${{ matrix.cc }} -std=c99 -Wall -Isrc -c src/nanovg.c -o /dev/null
       - name: Compile nanovg.c (as C++)
         run: ${{ matrix.cc }} -x c++ -std=c++17 -Wall -Isrc -c src/nanovg.c -o /dev/null
+      - name: Merging of triangle calls (recording backend)
+        run: |
+          ${{ matrix.cc }} -std=c99 -Wall -Isrc ci/batch_test.c src/nanovg.c -lm -o batch_test
+          ./batch_test example/Roboto-Regular.ttf
       - name: Compile fontstash (in memory and streaming, C99)
         run: |
           ${{ matrix.cc }} -std=c99 -Wall -Isrc -c ci/fontstash_compile.c -o /dev/null
