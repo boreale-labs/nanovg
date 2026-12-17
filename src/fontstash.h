@@ -298,10 +298,8 @@ static void fons__tmpfree(void* ptr, void* up);
 #define STBTT_STREAM_TYPE FONSstream*
 #define STBTT_STREAM_READ(s,x,y) s->read(s->userPtr, x, y);
 #define STBTT_STREAM_SEEK(s,x)  s->seek(s->userPtr,x);
-#include "stb_truetype_htcw.h"
-#else
-#include "stb_truetype.h"
 #endif
+#include "stb_truetype.h"
 
 struct FONSttFontImpl {
 	stbtt_fontinfo font;

@@ -49,7 +49,7 @@ The upstream README, which documents the API, is kept in
 
 | Folder | Content |
 |---|---|
-| [`src/`](src/) | The core: `nanovg.c`/`nanovg.h`, `fontstash.h` and the stb headers |
+| [`src/`](src/) | The core: `nanovg.c`/`nanovg.h`, `fontstash.h` and the stb headers (one `stb_truetype.h`, with its streaming option) |
 | [`backends/`](backends/) | One folder per renderer: `gl`, `deko3d` (Switch), `gxm` (Vita), `citro3d` (3DS), `ps4`, `sdlgpu` (SDL_GPU: Vulkan, Metal, Direct3D 12) |
 | [`shaders/`](shaders/) | The shader sources of the backends, and the prebuilt deko3d binaries with the hash of their GLSL |
 | [`example/`](example/) | The upstream examples (GL) |
