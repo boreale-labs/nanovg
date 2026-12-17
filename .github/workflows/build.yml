@@ -35,6 +35,14 @@ jobs:
         run: ${{ matrix.cc }} -std=c99 -Wall -Isrc -c src/nanovg.c -o /dev/null
       - name: Compile nanovg.c (as C++)
         run: ${{ matrix.cc }} -x c++ -std=c++17 -Wall -Isrc -c src/nanovg.c -o /dev/null
+      - name: Compile fontstash (in memory and streaming, C99)
+        run: |
+          ${{ matrix.cc }} -std=c99 -Wall -Isrc -c ci/fontstash_compile.c -o /dev/null
+          ${{ matrix.cc }} -std=c99 -Wall -DSTREAM -Isrc -c ci/fontstash_compile.c -o /dev/null
+      - name: Compile fontstash (in memory and streaming, C++23)
+        run: |
+          ${{ matrix.cc }} -x c++ -std=c++23 -Wall -Isrc -c ci/fontstash_compile.c -o /dev/null
+          ${{ matrix.cc }} -x c++ -std=c++23 -Wall -DSTREAM -Isrc -c ci/fontstash_compile.c -o /dev/null
 
   gl:
     name: GL backend (${{ matrix.cc }}, ${{ matrix.api }})
