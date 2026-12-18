@@ -305,7 +305,7 @@ static void dknvg__renderFill(void* uptr, NVGpaint* paint, NVGcompositeOperation
     call->image = paint->image;
     call->blendFunc = dknvg__blendCompositeOperation(compositeOperation);
 
-    if (npaths == 1 && paths[0].convex)
+    if ((npaths == 1 && paths[0].convex) || paths[0].convex == NVG_PATH_CONVEX_BATCH)
     {
         call->type = DKNVG_CONVEXFILL;
         call->triangleCount = 0;	// Bounding box fill quad not needed for convex fill
@@ -481,6 +481,9 @@ NVGcontext* nvgCreateDk(nvg::DkRenderer *renderer, int flags) {
     memset(dk, 0, sizeof(DKNVGcontext));
 
     memset(&params, 0, sizeof(params));
+    // Merging of convex fills and strokes by the core; the stroke only without
+    // per-call stencilling
+    params.batchFlags = NVG_BATCH_CONVEX_FILL | ((flags & NVG_STENCIL_STROKES) ? 0 : NVG_BATCH_STROKE);
     params.renderCreate = dknvg__renderCreate;
     params.renderCreateTexture = dknvg__renderCreateTexture;
     params.renderDeleteTexture = dknvg__renderDeleteTexture;

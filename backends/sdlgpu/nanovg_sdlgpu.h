@@ -879,13 +879,24 @@ static void sdlgpunvg__convexFill(SDLGPUNVGcontext* gpu, SDLGPUNVGpassState* sta
     int i, npaths = call->pathCount;
 
     sdlgpunvg__setUniforms(gpu, pass, call->uniformOffset, call->image);
-    if (sdlgpunvg__bind(gpu, pass, stencil, 0, colorWrite, 1, &call->blend))
-        for (i = 0; i < npaths; i++)
+    if (npaths == 1)
+    {
+        if (sdlgpunvg__bind(gpu, pass, stencil, 0, colorWrite, 1, &call->blend))
+            sdlgpunvg__draw(pass, paths[0].fillOffset, paths[0].fillCount);
+        // The fringe
+        if (sdlgpunvg__bind(gpu, pass, stencil, 1, colorWrite, 1, &call->blend))
+            sdlgpunvg__draw(pass, paths[0].strokeOffset, paths[0].strokeCount);
+        return;
+    }
+    // Merged fills (NVG_PATH_CONVEX_BATCH): each shape's fan then its fringe, in
+    // order, as the separate calls would have drawn them
+    for (i = 0; i < npaths; i++)
+    {
+        if (sdlgpunvg__bind(gpu, pass, stencil, 0, colorWrite, 1, &call->blend))
             sdlgpunvg__draw(pass, paths[i].fillOffset, paths[i].fillCount);
-    // The fringes
-    if (sdlgpunvg__bind(gpu, pass, stencil, 1, colorWrite, 1, &call->blend))
-        for (i = 0; i < npaths; i++)
+        if (sdlgpunvg__bind(gpu, pass, stencil, 1, colorWrite, 1, &call->blend))
             sdlgpunvg__draw(pass, paths[i].strokeOffset, paths[i].strokeCount);
+    }
 }
 
 static void sdlgpunvg__stroke(SDLGPUNVGcontext* gpu, SDLGPUNVGpassState* state, SDLGPUNVGcall* call)
@@ -1210,7 +1221,7 @@ static void sdlgpunvg__renderFill(void* uptr, NVGpaint* paint, NVGcompositeOpera
     call->image     = paint->image;
     call->blend     = sdlgpunvg__blendCompositeOperation(compositeOperation);
 
-    if (npaths == 1 && paths[0].convex)
+    if ((npaths == 1 && paths[0].convex) || paths[0].convex == NVG_PATH_CONVEX_BATCH)
     {
         if (scissor->stencilFlag == NVG_STENCIL_DEFAULT)
             call->type = SDLGPUNVG_CONVEXFILL;
@@ -1427,6 +1438,9 @@ NVGcontext* nvgCreateSDLGPU(SDL_GPUDevice* device, SDL_GPUTextureFormat colorFor
     gpu->depthStencilFormat = depthStencilFormat;
 
     memset(&params, 0, sizeof(params));
+    // Merging of convex fills and strokes by the core; the stroke only without
+    // per-call stencilling
+    params.batchFlags           = NVG_BATCH_CONVEX_FILL | ((flags & NVG_STENCIL_STROKES) ? 0 : NVG_BATCH_STROKE);
     params.renderCreate         = sdlgpunvg__renderCreate;
     params.renderCreateTexture  = sdlgpunvg__renderCreateTexture;
     params.renderDeleteTexture  = sdlgpunvg__renderDeleteTexture;

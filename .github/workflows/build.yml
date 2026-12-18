@@ -39,6 +39,8 @@ jobs:
         run: |
           ${{ matrix.cc }} -std=c99 -Wall -Isrc ci/batch_test.c src/nanovg.c -lm -o batch_test
           ./batch_test example/Roboto-Regular.ttf
+      - name: Backends registered with the merging
+        run: ./ci/batch_backends_check.sh
       - name: Compile fontstash (in memory and streaming, C99)
         run: |
           ${{ matrix.cc }} -std=c99 -Wall -Isrc -c ci/fontstash_compile.c -o /dev/null
