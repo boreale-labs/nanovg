@@ -716,13 +716,29 @@ struct NVGpath {
 	NVGvertex* stroke;
 	int nstroke;
 	int winding;
+	// 1: the path is convex. NVG_PATH_CONVEX_BATCH: it is one of several independent
+	// convex shapes of one fill call, to be drawn one after the other (see below).
 	int convex;
 };
 typedef struct NVGpath NVGpath;
 
+// Values of NVGparams.batchFlags. A backend sets the ones it handles; with none
+// set (the zero of an old backend) every nvgFill/nvgStroke is one backend call.
+// NVG_BATCH_CONVEX_FILL: consecutive fills of one convex shape, same paint,
+//   composite operation, scissor and fringe, reach renderFill as one call whose
+//   paths all have convex == NVG_PATH_CONVEX_BATCH: each is a fan plus its fringe,
+//   drawn in order, with no stencil pass.
+// NVG_BATCH_STROKE: consecutive strokes of the same paint, width, composite
+//   operation, scissor and fringe reach renderStroke as one call with all paths.
+//   Not for a backend whose stroke overlaps are stencilled per call.
+#define NVG_BATCH_CONVEX_FILL 1
+#define NVG_BATCH_STROKE 2
+#define NVG_PATH_CONVEX_BATCH 2
+
 struct NVGparams {
 	void* userPtr;
 	int edgeAntiAlias;
+	int batchFlags;
 	int (*renderCreate)(void* uptr);
 	int (*renderCreateTexture)(void* uptr, int type, int w, int h, int imageFlags, const unsigned char* data);
 	int (*renderDeleteTexture)(void* uptr, int image);
