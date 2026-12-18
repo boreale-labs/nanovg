@@ -620,7 +620,7 @@ inline void renderFill(void* uptr, NVGpaint* paint, NVGcompositeOperationState o
     const float* bounds, const NVGpath* paths, int npaths)
 {
     auto* ctx       = static_cast<Context*>(uptr);
-    bool convex     = npaths == 1 && paths[0].convex;
+    bool convex     = (npaths == 1 && paths[0].convex) || paths[0].convex == NVG_PATH_CONVEX_BATCH;
     Call& call      = newCall(ctx, convex ? CallType::CONVEX_FILL : CallType::FILL, paint, op, scissor, false);
     call.pathOffset = (int)ctx->paths.size();
     call.pathCount  = npaths;
@@ -819,8 +819,16 @@ inline void renderFlush(void* uptr)
         {
             case CallType::CONVEX_FILL:
                 setPaint(ctx, call, call.paint);
-                drawFans(ctx, call);
-                drawStrips(ctx, call); // the fringes, when there are
+                // Each shape's fan then its fringe, in order (several paths only
+                // for merged fills, NVG_PATH_CONVEX_BATCH)
+                for (int i = 0; i < call.pathCount; i++)
+                {
+                    const Path& p = ctx->paths[call.pathOffset + i];
+                    if (p.fillCount >= 3)
+                        C3D_DrawArrays(GPU_TRIANGLE_FAN, p.fillOffset, p.fillCount);
+                    if (p.strokeCount >= 3)
+                        C3D_DrawArrays(GPU_TRIANGLE_STRIP, p.strokeOffset, p.strokeCount);
+                }
                 break;
             case CallType::FILL:
                 // Winding into the stencil, colour off: one face counted up,
@@ -947,6 +955,7 @@ NVGcontext* nvgCreateC3D(int flags)
     ctx->antialias              = (flags & NVG_ANTIALIAS) != 0;
     NVGparams params            = {};
     params.userPtr              = ctx;
+    params.batchFlags           = NVG_BATCH_CONVEX_FILL | NVG_BATCH_STROKE; // no stencilled strokes here
     params.edgeAntiAlias        = ctx->antialias ? 1 : 0;
     params.renderCreate         = nvgc3d::renderCreate;
     params.renderCreateTexture  = nvgc3d::renderCreateTexture;

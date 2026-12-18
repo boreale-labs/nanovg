@@ -1757,7 +1757,7 @@ static void gxmnvg__renderFill(void *uptr, NVGpaint *paint,
     call->image = paint->image;
     call->blendFunc = gxmnvg__blendCompositeOperation(compositeOperation);
 
-    if (npaths == 1 && paths[0].convex) {
+    if ((npaths == 1 && paths[0].convex) || paths[0].convex == NVG_PATH_CONVEX_BATCH) {
         if (scissor->stencilFlag == NVG_STENCIL_DEFAULT)
             call->type = GXMNVG_CONVEXFILL;
         else if (scissor->stencilFlag == NVG_STENCIL_ENABLE)
@@ -1979,6 +1979,9 @@ NVGcontext *nvgCreateGXM(SceGxmContext *context, SceGxmShaderPatcher *shader_pat
     gxm->shader_patcher = shader_patcher;
 
     memset(&params, 0, sizeof(params));
+    // Merging of convex fills and strokes by the core; the stroke only without
+    // per-call stencilling
+    params.batchFlags = NVG_BATCH_CONVEX_FILL | ((flags & NVG_STENCIL_STROKES) ? 0 : NVG_BATCH_STROKE);
     params.renderCreate = gxmnvg__renderCreate;
     params.renderCreateTexture = gxmnvg__renderCreateTexture;
     params.renderDeleteTexture = gxmnvg__renderDeleteTexture;
