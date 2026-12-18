@@ -173,6 +173,18 @@ struct NVGcontext {
 	int batchNverts, batchCverts;
 	int batchedCalls;
 	int mergedCalls;
+	// Convex fills or strokes waiting to be merged (NVGparams.batchFlags). Paths
+	// are kept with offsets into shapeVerts, which may move while it grows.
+	int shapeKind; // 0 none, 1 fill, 2 stroke
+	NVGpaint shapePaint;
+	NVGcompositeOperationState shapeComposite;
+	NVGscissor shapeScissor;
+	float shapeFringe, shapeStrokeWidth, shapeBounds[4];
+	NVGvertex* shapeVerts;
+	int shapeNverts, shapeCverts;
+	NVGpath* shapePaths;
+	int* shapeOffs; // per path: fill offset, stroke offset
+	int shapeNpaths, shapeCpaths;
 };
 
 static void nvg__textCacheClear(NVGcontext* ctx);
@@ -394,6 +406,9 @@ void nvgDeleteInternal(NVGcontext* ctx)
 	if (ctx == NULL) return;
 	if (ctx->commands != NULL) free(ctx->commands);
 	if (ctx->batchVerts != NULL) free(ctx->batchVerts);
+	if (ctx->shapeVerts != NULL) free(ctx->shapeVerts);
+	if (ctx->shapePaths != NULL) free(ctx->shapePaths);
+	if (ctx->shapeOffs != NULL) free(ctx->shapeOffs);
 	if (ctx->cache != NULL) nvg__deletePathCache(ctx->cache);
 	nvg__textCacheDelete(ctx);
 
@@ -436,9 +451,31 @@ int nvgDebugGetAtlasResets(NVGcontext* ctx)
 
 #define NVG_BATCH_MAX_VERTS 65536
 
+// Sends the merged fills or strokes to the backend.
+static void nvg__flushShapes(NVGcontext* ctx)
+{
+	int i;
+	if (ctx->shapeKind == 0) return;
+	for (i = 0; i < ctx->shapeNpaths; i++) {
+		NVGpath* p = &ctx->shapePaths[i];
+		p->fill = p->nfill > 0 ? ctx->shapeVerts + ctx->shapeOffs[2*i] : NULL;
+		p->stroke = p->nstroke > 0 ? ctx->shapeVerts + ctx->shapeOffs[2*i+1] : NULL;
+		if (ctx->shapeKind == 1 && ctx->shapeNpaths > 1) p->convex = NVG_PATH_CONVEX_BATCH;
+	}
+	if (ctx->shapeKind == 1)
+		ctx->params.renderFill(ctx->params.userPtr, &ctx->shapePaint, ctx->shapeComposite, &ctx->shapeScissor,
+							   ctx->shapeFringe, ctx->shapeBounds, ctx->shapePaths, ctx->shapeNpaths);
+	else
+		ctx->params.renderStroke(ctx->params.userPtr, &ctx->shapePaint, ctx->shapeComposite, &ctx->shapeScissor,
+								 ctx->shapeFringe, ctx->shapeStrokeWidth, ctx->shapePaths, ctx->shapeNpaths);
+	ctx->shapeKind = 0;
+	ctx->shapeNverts = 0;
+	ctx->shapeNpaths = 0;
+}
+
 // Sends the merged triangles to the backend. Called before any other backend
 // draw call, so that the drawing order is kept.
-static void nvg__flushBatch(NVGcontext* ctx)
+static void nvg__flushTrianglesOnly(NVGcontext* ctx)
 {
 	if (ctx->batchNverts > 0) {
 		ctx->params.renderTriangles(ctx->params.userPtr, &ctx->batchPaint, ctx->batchComposite,
@@ -447,12 +484,92 @@ static void nvg__flushBatch(NVGcontext* ctx)
 	}
 }
 
+static void nvg__flushBatch(NVGcontext* ctx)
+{
+	nvg__flushShapes(ctx);
+	nvg__flushTrianglesOnly(ctx);
+}
+
+// Queues the paths of the path cache (kind 1: convex fill, 2: stroke), merged with
+// the previous call when everything but the paths is equal. Returns 0 when the
+// call could not be queued: the caller then sends it as is.
+static int nvg__queueShapes(NVGcontext* ctx, int kind, const NVGpaint* paint, NVGcompositeOperationState comp,
+							const NVGscissor* scissor, float fringe, float strokeWidth, const float* bounds)
+{
+	NVGpathCache* cache = ctx->cache;
+	int i, nverts = 0;
+	for (i = 0; i < cache->npaths; i++) nverts += cache->paths[i].nfill + cache->paths[i].nstroke;
+	if (nverts > NVG_BATCH_MAX_VERTS) return 0;
+
+	if (ctx->shapeKind != 0) {
+		if (ctx->shapeKind == kind &&
+			memcmp(&ctx->shapePaint, paint, sizeof(NVGpaint)) == 0 &&
+			memcmp(&ctx->shapeComposite, &comp, sizeof(comp)) == 0 &&
+			memcmp(&ctx->shapeScissor, scissor, sizeof(NVGscissor)) == 0 &&
+			ctx->shapeFringe == fringe && ctx->shapeStrokeWidth == strokeWidth &&
+			ctx->shapeNverts + nverts <= NVG_BATCH_MAX_VERTS)
+			ctx->mergedCalls++;
+		else
+			nvg__flushShapes(ctx);
+	}
+	nvg__flushTrianglesOnly(ctx);
+
+	if (ctx->shapeNverts + nverts > ctx->shapeCverts) {
+		int cverts = ctx->shapeCverts > 0 ? ctx->shapeCverts : 1024;
+		NVGvertex* nv;
+		while (cverts < ctx->shapeNverts + nverts) cverts *= 2;
+		nv = (NVGvertex*)realloc(ctx->shapeVerts, sizeof(NVGvertex) * cverts);
+		if (nv == NULL) return 0;
+		ctx->shapeVerts = nv;
+		ctx->shapeCverts = cverts;
+	}
+	if (ctx->shapeNpaths + cache->npaths > ctx->shapeCpaths) {
+		int cpaths = ctx->shapeCpaths > 0 ? ctx->shapeCpaths : 16;
+		NVGpath* np;
+		int* no;
+		while (cpaths < ctx->shapeNpaths + cache->npaths) cpaths *= 2;
+		np = (NVGpath*)realloc(ctx->shapePaths, sizeof(NVGpath) * cpaths);
+		if (np == NULL) return 0;
+		ctx->shapePaths = np;
+		no = (int*)realloc(ctx->shapeOffs, sizeof(int) * 2 * cpaths);
+		if (no == NULL) return 0;
+		ctx->shapeOffs = no;
+		ctx->shapeCpaths = cpaths;
+	}
+	if (ctx->shapeKind == 0) {
+		ctx->shapeKind = kind;
+		ctx->shapePaint = *paint;
+		ctx->shapeComposite = comp;
+		ctx->shapeScissor = *scissor;
+		ctx->shapeFringe = fringe;
+		ctx->shapeStrokeWidth = strokeWidth;
+		if (bounds != NULL) memcpy(ctx->shapeBounds, bounds, sizeof(float) * 4);
+	}
+	for (i = 0; i < cache->npaths; i++) {
+		const NVGpath* p = &cache->paths[i];
+		int n = ctx->shapeNpaths++;
+		ctx->shapePaths[n] = *p;
+		ctx->shapeOffs[2*n] = ctx->shapeNverts;
+		if (p->nfill > 0) {
+			memcpy(&ctx->shapeVerts[ctx->shapeNverts], p->fill, sizeof(NVGvertex) * p->nfill);
+			ctx->shapeNverts += p->nfill;
+		}
+		ctx->shapeOffs[2*n+1] = ctx->shapeNverts;
+		if (p->nstroke > 0) {
+			memcpy(&ctx->shapeVerts[ctx->shapeNverts], p->stroke, sizeof(NVGvertex) * p->nstroke);
+			ctx->shapeNverts += p->nstroke;
+		}
+	}
+	return 1;
+}
+
 // Queues a triangle call; it is merged with the previous one when everything but
 // the vertices is equal. Returns 1 when the call counts as a new backend draw.
 static int nvg__queueTriangles(NVGcontext* ctx, const NVGpaint* paint, NVGcompositeOperationState comp,
 							   const NVGscissor* scissor, const NVGvertex* verts, int nverts, float fringe)
 {
 	int isNew = 1;
+	nvg__flushShapes(ctx);
 	if (ctx->batchNverts > 0) {
 		if (memcmp(&ctx->batchPaint, paint, sizeof(NVGpaint)) == 0 &&
 			memcmp(&ctx->batchComposite, &comp, sizeof(comp)) == 0 &&
@@ -515,6 +632,9 @@ void nvgBeginFrame(NVGcontext* ctx, float windowWidth, float windowHeight, float
 void nvgCancelFrame(NVGcontext* ctx)
 {
 	ctx->batchNverts = 0;
+	ctx->shapeKind = 0;
+	ctx->shapeNverts = 0;
+	ctx->shapeNpaths = 0;
 	ctx->params.renderCancel(ctx->params.userPtr);
 }
 
@@ -2492,9 +2612,14 @@ void nvgFill(NVGcontext* ctx)
 	fillPaint.innerColor.a *= state->alpha;
 	fillPaint.outerColor.a *= state->alpha;
 
-	nvg__flushBatch(ctx);
-	ctx->params.renderFill(ctx->params.userPtr, &fillPaint, state->compositeOperation, &state->scissor, ctx->fringeWidth,
-						   ctx->cache->bounds, ctx->cache->paths, ctx->cache->npaths);
+	if ((ctx->params.batchFlags & NVG_BATCH_CONVEX_FILL) && ctx->cache->npaths == 1 && ctx->cache->paths[0].convex &&
+		nvg__queueShapes(ctx, 1, &fillPaint, state->compositeOperation, &state->scissor, ctx->fringeWidth, 0.0f, ctx->cache->bounds)) {
+		// queued, sent with the next different call
+	} else {
+		nvg__flushBatch(ctx);
+		ctx->params.renderFill(ctx->params.userPtr, &fillPaint, state->compositeOperation, &state->scissor, ctx->fringeWidth,
+							   ctx->cache->bounds, ctx->cache->paths, ctx->cache->npaths);
+	}
 
 	// Count triangles
 	for (i = 0; i < ctx->cache->npaths; i++) {
@@ -2535,9 +2660,14 @@ void nvgStroke(NVGcontext* ctx)
 	else
 		nvg__expandStroke(ctx, strokeWidth*0.5f, 0.0f, state->lineCap, state->lineJoin, state->miterLimit);
 
-	nvg__flushBatch(ctx);
-	ctx->params.renderStroke(ctx->params.userPtr, &strokePaint, state->compositeOperation, &state->scissor, ctx->fringeWidth,
-							 strokeWidth, ctx->cache->paths, ctx->cache->npaths);
+	if ((ctx->params.batchFlags & NVG_BATCH_STROKE) &&
+		nvg__queueShapes(ctx, 2, &strokePaint, state->compositeOperation, &state->scissor, ctx->fringeWidth, strokeWidth, NULL)) {
+		// queued, sent with the next different call
+	} else {
+		nvg__flushBatch(ctx);
+		ctx->params.renderStroke(ctx->params.userPtr, &strokePaint, state->compositeOperation, &state->scissor, ctx->fringeWidth,
+								 strokeWidth, ctx->cache->paths, ctx->cache->npaths);
+	}
 
 	// Count triangles
 	for (i = 0; i < ctx->cache->npaths; i++) {
