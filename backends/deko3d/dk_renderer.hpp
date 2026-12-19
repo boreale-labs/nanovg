@@ -163,6 +163,9 @@ namespace nvg {
             static constexpr size_t DynamicCmdSize = 0x20000;
             static constexpr size_t ExtraCmdSize = 0x10000;
             static constexpr size_t FragmentUniformSize = sizeof(DKNVGfragUniforms) + 4 - sizeof(DKNVGfragUniforms) % 4;
+            /* The stride between two calls' uniforms: a slice of the per-flush
+               buffer is bound at an address, which must be aligned. */
+            static constexpr size_t FragmentUniformStride = (FragmentUniformSize + DK_UNIFORM_BUF_ALIGNMENT - 1) / DK_UNIFORM_BUF_ALIGNMENT * DK_UNIFORM_BUF_ALIGNMENT;
             static constexpr size_t MaxImages = 0x1000;
 
             /* From the application. */
@@ -184,7 +187,15 @@ namespace nvg {
             CShader m_vertex_shader;
             CShader m_fragment_shader;
             CMemPool::Handle m_view_uniform_buffer;
-            CMemPool::Handle m_frag_uniform_buffer;
+            /* Every call's fragment uniforms, copied once per flush; a call binds
+               its own slice (ctx.fragSize apart, aligned for a uniform buffer). */
+            std::optional<CMemPool::Handle> m_frag_uniform_buffer;
+            /* What the command buffer has bound since the start of the flush,
+               to skip a bind that would change nothing. */
+            DKNVGblend m_bound_blend{};
+            bool m_blend_bound = false;
+            int m_bound_image = -1;
+            int m_bound_uniform_offset = -1;
 
             u32 m_next_texture_id = 1;
             std::vector<std::shared_ptr<Texture>> m_textures;
@@ -206,6 +217,7 @@ namespace nvg {
             void ReleaseExtraCmdMemory();
 
             void UpdateVertexBuffer(const void *data, size_t size);
+            void UpdateFragUniformBuffer(const void *data, size_t size);
 
             void DrawFill(const DKNVGcontext &ctx, const DKNVGcall &call);
             void DrawConvexFill(const DKNVGcontext &ctx, const DKNVGcall &call);

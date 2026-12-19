@@ -150,7 +150,6 @@ namespace nvg {
         m_sampler_descriptor_set.allocate(m_data_mem_pool);
 
         m_view_uniform_buffer = m_data_mem_pool.allocate(sizeof(View), DK_UNIFORM_BUF_ALIGNMENT);
-        m_frag_uniform_buffer = m_data_mem_pool.allocate(sizeof(FragmentUniformSize), DK_UNIFORM_BUF_ALIGNMENT);
 
         /* Create and bind preset samplers. */
         dk::UniqueCmdBuf init_cmd_buf = dk::CmdBufMaker{m_device}.create();
@@ -208,7 +207,9 @@ namespace nvg {
         }
 
         m_view_uniform_buffer.destroy();
-        m_frag_uniform_buffer.destroy();
+        if (m_frag_uniform_buffer) {
+            m_frag_uniform_buffer->destroy();
+        }
         m_textures.clear();
         m_textures_to_free.clear();
     }
@@ -329,9 +330,30 @@ namespace nvg {
         }
     }
 
+    void DkRenderer::UpdateFragUniformBuffer(const void *data, size_t size) {
+        /* Same reuse as the vertex buffer: the commands of the last frame are
+           done when the new ones are begun. */
+        if (m_frag_uniform_buffer && m_frag_uniform_buffer->getSize() < size) {
+            m_frag_uniform_buffer->destroy();
+            m_frag_uniform_buffer.reset();
+        }
+
+        if (!m_frag_uniform_buffer) {
+            m_frag_uniform_buffer = m_data_mem_pool.allocate(size, DK_UNIFORM_BUF_ALIGNMENT);
+        }
+
+        if (m_frag_uniform_buffer) {
+            memcpy(m_frag_uniform_buffer->getCpuAddr(), data, size);
+        }
+    }
+
     void DkRenderer::SetUniforms(const DKNVGcontext &ctx, int offset, int image) {
-        m_dyn_cmd_buf.pushConstants(m_frag_uniform_buffer.getGpuAddr(), m_frag_uniform_buffer.getSize(), 0, ctx.fragSize, ctx.uniforms + offset);
-        m_dyn_cmd_buf.bindUniformBuffer(DkStage_Fragment, 0, m_frag_uniform_buffer.getGpuAddr(), m_frag_uniform_buffer.getSize());
+        /* This call's slice of the buffer filled once by Flush; a call that
+           repeats the last one's uniforms binds nothing. */
+        if (offset != m_bound_uniform_offset) {
+            m_dyn_cmd_buf.bindUniformBuffer(DkStage_Fragment, 0, m_frag_uniform_buffer->getGpuAddr() + offset, ctx.fragSize);
+            m_bound_uniform_offset = offset;
+        }
 
         /* Attempt to find a texture. */
         const auto texture = this->FindTexture(image);
@@ -340,6 +362,11 @@ namespace nvg {
         }
 
         /* Acquire an image descriptor. */
+        /* Already the bound one (its descriptor too, until the next flush). */
+        if (image == m_bound_image) {
+            return;
+        }
+
         const int image_desc_id = this->AcquireImageDescriptor(texture, image);
         if (image_desc_id == -1) {
             return;
@@ -354,6 +381,7 @@ namespace nvg {
         if (image_flags & NVG_IMAGE_REPEATY)          sampler_id |= SamplerType_RepeatY;
 
         m_dyn_cmd_buf.bindTextures(DkStage_Fragment, 0, dkMakeTextureHandle(image_desc_id, sampler_id));
+        m_bound_image = image;
     }
 
     void DkRenderer::DrawFill(const DKNVGcontext &ctx, const DKNVGcall &call) {
@@ -529,7 +557,9 @@ namespace nvg {
         }
 
         /* Set the size of fragment uniforms. */
-        ctx.fragSize = FragmentUniformSize;
+        /* Aligned, so that a call's uniforms are bound where they sit in the
+           per-flush buffer (UpdateFragUniformBuffer). */
+        ctx.fragSize = FragmentUniformStride;
         return 1;
     }
 
@@ -635,6 +665,12 @@ namespace nvg {
 
             /* Update buffers with data. */
             this->UpdateVertexBuffer(ctx.verts, ctx.nverts * sizeof(NVGvertex));
+            this->UpdateFragUniformBuffer(ctx.uniforms, static_cast<size_t>(ctx.nuniforms) * ctx.fragSize);
+
+            /* Nothing is bound yet in this command buffer. */
+            m_blend_bound = false;
+            m_bound_image = -1;
+            m_bound_uniform_offset = -1;
 
             /* Enable blending. */
             m_dyn_cmd_buf.bindColorState(dk::ColorState{}.setBlendEnable(0, true));
@@ -654,8 +690,14 @@ namespace nvg {
             for (int i = 0; i < ctx.ncalls; i++) {
                 const DKNVGcall &call = ctx.calls[i];
 
-                /* Perform blending. */
-                m_dyn_cmd_buf.bindBlendStates(0, { dk::BlendState{}.setFactors(static_cast<DkBlendFactor>(call.blendFunc.srcRGB), static_cast<DkBlendFactor>(call.blendFunc.dstRGB), static_cast<DkBlendFactor>(call.blendFunc.srcAlpha), static_cast<DkBlendFactor>(call.blendFunc.dstAlpha)) });
+                /* Perform blending, when it differs from the last call's. */
+                const DKNVGblend &blend = call.blendFunc;
+                if (!m_blend_bound || blend.srcRGB != m_bound_blend.srcRGB || blend.dstRGB != m_bound_blend.dstRGB ||
+                    blend.srcAlpha != m_bound_blend.srcAlpha || blend.dstAlpha != m_bound_blend.dstAlpha) {
+                    m_bound_blend = blend;
+                    m_blend_bound = true;
+                    m_dyn_cmd_buf.bindBlendStates(0, { dk::BlendState{}.setFactors(static_cast<DkBlendFactor>(call.blendFunc.srcRGB), static_cast<DkBlendFactor>(call.blendFunc.dstRGB), static_cast<DkBlendFactor>(call.blendFunc.srcAlpha), static_cast<DkBlendFactor>(call.blendFunc.dstAlpha)) });
+                }
 
                 if (call.type == DKNVG_FILL) {
                     this->DrawFill(ctx, call);
