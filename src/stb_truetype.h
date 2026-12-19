@@ -1,7 +1,7 @@
-// stb_truetype.h - the one copy in this fork. v1.26 with htcw's streaming option
+// stb_truetype.h - the one copy in this fork. v1.28 with htcw's streaming option
 // (STBTT_STREAM_TYPE, for low-memory consoles; plain in-memory mode otherwise)
 // and glyph parsing bounded by the glyph's data (CVE-2026-18497).
-// stb_truetype.h - v1.26 - public domain
+// stb_truetype.h - v1.28 - public domain
 // authored from 2009-2021 by Sean Barrett / RAD Game Tools
 //
 // =======================================================================
@@ -61,6 +61,8 @@
 //
 // VERSION HISTORY
 //
+//   1.28 (2026-11-12) several fixes
+//   1.27 (2026-11-08) many fixes, support vertical layout, underlines, font name
 //   1.26 (2021-08-28) fix broken rasterizer
 //   1.25 (2021-07-11) many fixes
 //   1.24 (2020-02-05) fix warning
@@ -747,7 +749,7 @@ struct stbtt_fontinfo {
 
     int numGlyphs;                     // number of glyphs, needed for range checking
 
-    int loca, head, glyf, hhea, hmtx, kern, gpos, svg; // table locations as offset from start of .ttf
+    int loca, head, glyf, hhea, hmtx, vhea, vmtx, kern, gpos, svg; // table locations as offset from start of .ttf
     int index_map;                     // a cmap mapping for our chosen character encoding
     int indexToLocFormat;              // format needed to map from glyph index to glyph
 
@@ -793,6 +795,10 @@ STBTT_DEF float stbtt_ScaleForPixelHeight(const stbtt_fontinfo * info, float pix
 //       scale = pixels / (ascent - descent)
 // so if you prefer to measure height by the ascent only, use a similar calculation.
 
+STBTT_DEF float stbtt_ScaleForPixelWidth(const stbtt_fontinfo * info, float pixels);
+// computes a scale factor to produce a font whose width is 'pixels' wide.
+// Width is measured as the distance from the left-side-bearing to the right-side-bearing
+
 STBTT_DEF float stbtt_ScaleForMappingEmToPixels(const stbtt_fontinfo * info, float pixels);
 // computes a scale factor to produce a font whose EM size is mapped to
 // 'pixels' tall. This is probably what traditional APIs compute, but
@@ -813,7 +819,15 @@ STBTT_DEF int  stbtt_GetFontVMetricsOS2(const stbtt_fontinfo * info, int * typoA
 //
 // Returns 1 on success (table present), 0 on failure.
 
+STBTT_DEF void stbtt_GetFontHMetrics(const stbtt_fontinfo * info, int * vertTypoAscender, int * vertTypoDescender,
+                                     int * vertTypoLineGap);
+
 STBTT_DEF void stbtt_GetFontBoundingBox(const stbtt_fontinfo * info, int * x0, int * y0, int * x1, int * y1);
+
+STBTT_DEF int stbtt_GetFontUnderlineMetrics(const stbtt_fontinfo * info, int * position, int * thickness);
+// the underline position and thickness as defined in the "post" table
+//
+// Returns 1 on success (table present), 0 on failure.
 // the bounding box around all possible characters
 
 STBTT_DEF void stbtt_GetCodepointHMetrics(const stbtt_fontinfo * info, int codepoint, int * advanceWidth,
@@ -830,6 +844,10 @@ STBTT_DEF int stbtt_GetCodepointBox(const stbtt_fontinfo * info, int codepoint, 
 
 STBTT_DEF void stbtt_GetGlyphHMetrics(const stbtt_fontinfo * info, int glyph_index, int * advanceWidth,
                                       int * leftSideBearing);
+STBTT_DEF void stbtt_GetGlyphVMetrics(const stbtt_fontinfo * info, int glyph_index, int * advanceHeight,
+                                      int * topSideBearing);
+STBTT_DEF void stbtt_GetCodepointVMetrics(const stbtt_fontinfo * info, int codepoint, int * advanceHeight,
+                                          int * topSideBearing);
 STBTT_DEF int  stbtt_GetGlyphKernAdvance(const stbtt_fontinfo * info, int glyph1, int glyph2);
 STBTT_DEF int  stbtt_GetGlyphBox(const stbtt_fontinfo * info, int glyph_index, int * x0, int * y0, int * x1, int * y1);
 // as above, but takes one or more glyph indices for greater efficiency
@@ -1570,6 +1588,7 @@ static int stbtt__get_svg(stbtt_fontinfo * info)
 {
     stbtt_uint32 cmap, t;
     stbtt_int32 i, numTables;
+    stbtt_uint32 symbol_map = 0;
 
     info->data = data;
     info->fontstart = fontstart;
@@ -1581,6 +1600,8 @@ static int stbtt__get_svg(stbtt_fontinfo * info)
     info->glyf = stbtt__find_table(data, fontstart, "glyf"); // required
     info->hhea = stbtt__find_table(data, fontstart, "hhea"); // required
     info->hmtx = stbtt__find_table(data, fontstart, "hmtx"); // required
+    info->vhea = stbtt__find_table(data, fontstart, "vhea"); // not required
+    info->vmtx = stbtt__find_table(data, fontstart, "vmtx"); // not required
     info->kern = stbtt__find_table(data, fontstart, "kern"); // not required
     info->gpos = stbtt__find_table(data, fontstart, "GPOS"); // not required
 
@@ -1670,6 +1691,9 @@ static int stbtt__get_svg(stbtt_fontinfo * info)
                         // MS/Unicode
                         info->index_map = cmap + ttULONG(data, encoding_record + 4);
                         break;
+                    case STBTT_MS_EID_SYMBOL:
+                        symbol_map = cmap + ttULONG(data, encoding_record + 4);
+                        break;
                 }
                 break;
             case STBTT_PLATFORM_ID_UNICODE:
@@ -1679,6 +1703,9 @@ static int stbtt__get_svg(stbtt_fontinfo * info)
                 break;
         }
     }
+    if(info->index_map == 0)
+        info->index_map = symbol_map;
+
     if(info->index_map == 0)
         return 0;
 
@@ -1744,7 +1771,8 @@ STBTT_DEF int stbtt_FindGlyphIndex(const stbtt_fontinfo * info, int unicode_code
         search += 2;
 
         {
-            stbtt_uint16 offset, start, last;
+            stbtt_uint16 offset, start, last, index;
+            stbtt_int16 delta;
             stbtt_uint16 item = (stbtt_uint16)((search - endCount) >> 1);
 
             start = ttUSHORT(data, index_map + 14 + segcount * 2 + 2 + 2 * item);
@@ -1753,10 +1781,19 @@ STBTT_DEF int stbtt_FindGlyphIndex(const stbtt_fontinfo * info, int unicode_code
                 return 0;
 
             offset = ttUSHORT(data, index_map + 14 + segcount * 6 + 2 + 2 * item);
-            if(offset == 0)
-                return (stbtt_uint16)(unicode_codepoint + ttSHORT(data, index_map + 14 + segcount * 4 + 2 + 2 * item));
+            delta = ttSHORT(data, index_map + 14 + segcount * 4 + 2 + 2 * item);
 
-            return ttUSHORT(data, offset + (unicode_codepoint - start) * 2 + index_map + 14 + segcount * 6 + 2 + 2 * item);
+            // "if idRangeOffset is 0, the idDelta value is added directly to the character code"
+            if(offset == 0)
+                return (stbtt_uint16)(unicode_codepoint + delta);
+
+            // "If the idRangeOffset value for the segment is not 0, the glyph is looked up in glyphIdArray;
+            // a non-zero glyph ID is then added to idDelta to get the actual glyph ID"
+            index = ttUSHORT(data, offset + (unicode_codepoint - start) * 2 + index_map + 14 + segcount * 6 + 2 + 2 * item);
+            if(index != 0)
+                index = (stbtt_uint16)(index + delta);
+
+            return index;
         }
     }
     else if(format == 12 || format == 13) {
@@ -1837,7 +1874,7 @@ static int stbtt__GetGlyphInfoT2(const stbtt_fontinfo * info, int glyph_index, i
 STBTT_DEF int stbtt_GetGlyphBox(const stbtt_fontinfo * info, int glyph_index, int * x0, int * y0, int * x1, int * y1)
 {
     if(info->cff.size) {
-        stbtt__GetGlyphInfoT2(info, glyph_index, x0, y0, x1, y1);
+        return stbtt__GetGlyphInfoT2(info, glyph_index, x0, y0, x1, y1);
     }
     else {
         int g = stbtt__GetGlyfOffset(info, glyph_index);
@@ -2002,7 +2039,8 @@ static int stbtt__GetGlyphShapeTT(const stbtt_fontinfo * info, int glyph_index, 
                     num_vertices = stbtt__close_shape(vertices, num_vertices, was_off, start_off, sx, sy, scx, scy, cx, cy);
 
                 // now start the new one
-                start_off = !(flags & 1);
+                // avoid looking ahead if we're at the end of a contour
+                start_off = !(flags & 1) && i < ttUSHORT(data, endPtsOfContours + j * 2);
                 if(start_off) {
                     // if we start off with an off-curve point, then when we need to find a point on the curve
                     // where we can start, and we need to save some state for when we wraparound.
@@ -2111,9 +2149,17 @@ static int stbtt__GetGlyphShapeTT(const stbtt_fontinfo * info, int glyph_index, 
                 comp += 2;
             }
 
-            // Find transformation scales.
+            // Find transformation scales. Per TrueType spec, these are used ONLY to rescale the
+            // offsets (mtx[4], mtx[5]) when SCALED_COMPONENT_OFFSET (flag bit 11) is set; they must
+            // NOT scale the linear part of the transform.
             m = (float)STBTT_sqrt(mtx[0] * mtx[0] + mtx[1] * mtx[1]);
             n = (float)STBTT_sqrt(mtx[2] * mtx[2] + mtx[3] * mtx[3]);
+            // Default: UNSCALED offsets. Only SCALED_COMPONENT_OFFSET (bit 11) set without
+            // UNSCALED_COMPONENT_OFFSET (bit 12) triggers the offset rescale.
+            if((flags & (1 << 11)) && !(flags & (1 << 12))) {
+                mtx[4] *= m;
+                mtx[5] *= n;
+            }
 
             // Get indexed glyph.
             comp_num_verts = stbtt_GetGlyphShape(info, gidx, &comp_verts);
@@ -2124,12 +2170,12 @@ static int stbtt__GetGlyphShapeTT(const stbtt_fontinfo * info, int glyph_index, 
                     stbtt_vertex_type x, y;
                     x = v->x;
                     y = v->y;
-                    v->x = (stbtt_vertex_type)(m * (mtx[0] * x + mtx[2] * y + mtx[4]));
-                    v->y = (stbtt_vertex_type)(n * (mtx[1] * x + mtx[3] * y + mtx[5]));
+                    v->x = (stbtt_vertex_type)(mtx[0] * x + mtx[2] * y + mtx[4]);
+                    v->y = (stbtt_vertex_type)(mtx[1] * x + mtx[3] * y + mtx[5]);
                     x = v->cx;
                     y = v->cy;
-                    v->cx = (stbtt_vertex_type)(m * (mtx[0] * x + mtx[2] * y + mtx[4]));
-                    v->cy = (stbtt_vertex_type)(n * (mtx[1] * x + mtx[3] * y + mtx[5]));
+                    v->cx = (stbtt_vertex_type)(mtx[0] * x + mtx[2] * y + mtx[4]);
+                    v->cy = (stbtt_vertex_type)(mtx[1] * x + mtx[3] * y + mtx[5]);
                 }
                 // Append vertices.
                 tmp = (stbtt_vertex *)STBTT_malloc((num_vertices + comp_num_verts) * sizeof(stbtt_vertex), info->userdata);
@@ -2274,7 +2320,7 @@ static stbtt__buf stbtt__cid_get_glyph_subrs(const stbtt_fontinfo * info, int gl
             start = end;
         }
     }
-    if(fdselector == -1) stbtt__new_buf(NULL, 0);
+    if(fdselector == -1) return stbtt__new_buf(NULL, 0);
     return stbtt__get_subrs(info->cff, stbtt__cff_index_get(info->fontdicts, fdselector));
 }
 
@@ -2788,7 +2834,7 @@ static stbtt_int32 stbtt__GetGlyphGPOSInfoAdvance(const stbtt_fontinfo * info, i
     if(!info->gpos) return 0;
 
     if(ttUSHORT(data, 0 + info->gpos) != 1) return 0;  // Major version 1
-    if(ttUSHORT(data, 2 + info->gpos) != 0) return 0;  // Minor version 0
+    if(ttUSHORT(data, 2 + info->gpos) > 1) return 0;  // Minor version 0, or 1
 
     lookupListOffset = ttUSHORT(data, 8 + info->gpos);
     lookupList = lookupListOffset;
@@ -2801,15 +2847,28 @@ static stbtt_int32 stbtt__GetGlyphGPOSInfoAdvance(const stbtt_fontinfo * info, i
         stbtt_uint16 lookupType = ttUSHORT(data, lookupTable);
         stbtt_uint16 subTableCount = ttUSHORT(data, lookupTable + 4);
         stbtt_uint32 subTableOffsets = lookupTable + 6;
-        if(lookupType != 2)  // Pair Adjustment Positioning Subtable
+        if(lookupType != 2 &&  // Pair Adjustment Positioning Subtable
+           lookupType != 9)    // Positioning Subtable Extension
             continue;
 
         for(sti = 0; sti < subTableCount; sti++) {
             stbtt_uint16 subtableOffset = ttUSHORT(data, subTableOffsets + 2 * sti);
             stbtt_uint32 table = lookupTable + subtableOffset;
-            stbtt_uint16 posFormat = ttUSHORT(data, table);
-            stbtt_uint16 coverageOffset = ttUSHORT(data, table + 2);
-            stbtt_int32 coverageIndex = stbtt__GetCoverageIndex(data, table + coverageOffset, glyph1);
+            stbtt_uint16 posFormat;
+            stbtt_uint16 coverageOffset;
+            stbtt_int32 coverageIndex;
+            if(lookupType == 9) {
+                stbtt_uint32 exOffset;
+                if(ttUSHORT(data, table + 0) != 1) // Format 1
+                    continue;
+                if(ttUSHORT(data, table + 2) != 2) // PairPos Subtable
+                    continue;
+                exOffset = ttULONG(data, table + 4);
+                table += exOffset;
+            }
+            posFormat = ttUSHORT(data, table);
+            coverageOffset = ttUSHORT(data, table + 2);
+            coverageIndex = stbtt__GetCoverageIndex(data, table + coverageOffset, glyph1);
             if(coverageIndex == -1) continue;
 
             switch(posFormat) {
@@ -2818,8 +2877,8 @@ static stbtt_int32 stbtt__GetGlyphGPOSInfoAdvance(const stbtt_fontinfo * info, i
                         int straw, needle;
                         stbtt_uint16 valueFormat1 = ttUSHORT(data, table + 4);
                         stbtt_uint16 valueFormat2 = ttUSHORT(data, table + 6);
-                        if(valueFormat1 == 4 && valueFormat2 == 0) {  // Support more formats?
-                            stbtt_int32 valueRecordPairSizeInBytes = 2;
+                        if((valueFormat1 == 4 || valueFormat1 == 68) && valueFormat2 == 0) {  // Support more formats?
+                            stbtt_int32 valueRecordPairSizeInBytes = valueFormat1 == 68 ? 4 : 2;
                             stbtt_uint16 pairSetCount = ttUSHORT(data, table + 8);
                             stbtt_uint16 pairPosOffset = ttUSHORT(data, table + 10 + 2 * coverageIndex);
                             stbtt_uint32 pairValueTable = table + pairPosOffset;
@@ -2858,7 +2917,7 @@ static stbtt_int32 stbtt__GetGlyphGPOSInfoAdvance(const stbtt_fontinfo * info, i
                 case 2: {
                         stbtt_uint16 valueFormat1 = ttUSHORT(data, table + 4);
                         stbtt_uint16 valueFormat2 = ttUSHORT(data, table + 6);
-                        if(valueFormat1 == 4 && valueFormat2 == 0) {  // Support more formats?
+                        if((valueFormat1 == 4 || valueFormat1 == 68) && valueFormat2 == 0) {  // Support more formats?
                             stbtt_uint16 classDef1Offset = ttUSHORT(data, table + 8);
                             stbtt_uint16 classDef2Offset = ttUSHORT(data, table + 10);
                             int glyph1class = stbtt__GetGlyphClass(data, table + classDef1Offset, glyph1);
@@ -2868,13 +2927,16 @@ static stbtt_int32 stbtt__GetGlyphGPOSInfoAdvance(const stbtt_fontinfo * info, i
                             stbtt_uint16 class2Count = ttUSHORT(data, table + 14);
                             stbtt_uint32 class1Records, class2Records;
                             stbtt_int16 xAdvance;
+                            stbtt_int32 valueRecordPairSizeInBytes;
 
                             if(glyph1class < 0 || glyph1class >= class1Count) return 0;  // malformed
                             if(glyph2class < 0 || glyph2class >= class2Count) return 0;  // malformed
 
+                            valueRecordPairSizeInBytes = valueFormat1 == 68 ? 4 : 2;
+
                             class1Records = table + 16;
-                            class2Records = class1Records + 2 * (glyph1class * class2Count);
-                            xAdvance = ttSHORT(data, class2Records + 2 * glyph2class);
+                            class2Records = class1Records + valueRecordPairSizeInBytes * (glyph1class * class2Count);
+                            xAdvance = ttSHORT(data, class2Records + valueRecordPairSizeInBytes * glyph2class);
                             return xAdvance;
                         }
                         else
@@ -2906,7 +2968,7 @@ STBTT_DEF int stbtt_KernTableCheck(const stbtt_fontinfo * info)
         if(!info->gpos) return 0;
 
         if(ttUSHORT(data, 0 + info->gpos) != 1) return 0;  // Major version 1
-        if(ttUSHORT(data, 2 + info->gpos) != 0) return 0;  // Minor version 0
+        if(ttUSHORT(data, 2 + info->gpos) > 1) return 0;  // Minor version 0, or 1
 
         lookupListOffset = ttUSHORT(data, 8 + info->gpos);
         lookupList = lookupListOffset;
@@ -2936,9 +2998,10 @@ STBTT_DEF int  stbtt_GetGlyphKernAdvance(const stbtt_fontinfo * info, int g1, in
     int xAdvance = 0;
 
     if(info->gpos)
-        xAdvance += stbtt__GetGlyphGPOSInfoAdvance(info, g1, g2);
-    else if(info->kern)
-        xAdvance += stbtt__GetGlyphKernInfoAdvance(info, g1, g2);
+        xAdvance = stbtt__GetGlyphGPOSInfoAdvance(info, g1, g2);
+
+    if(info->kern && xAdvance == 0)
+        xAdvance = stbtt__GetGlyphKernInfoAdvance(info, g1, g2);
 
     return xAdvance;
 }
@@ -2981,6 +3044,43 @@ STBTT_DEF void stbtt_GetFontBoundingBox(const stbtt_fontinfo * info, int * x0, i
     *y0 = ttSHORT(info->data, info->head + 38);
     *x1 = ttSHORT(info->data, info->head + 40);
     *y1 = ttSHORT(info->data, info->head + 42);
+}
+
+STBTT_DEF void stbtt_GetFontHMetrics(const stbtt_fontinfo * info, int * vertTypoAscender, int * vertTypoDescender,
+                                     int * vertTypoLineGap)
+{
+    if(vertTypoAscender) *vertTypoAscender = ttSHORT(info->data, info->vhea + 4);
+    if(vertTypoDescender) *vertTypoDescender = ttSHORT(info->data, info->vhea + 6);
+    if(vertTypoLineGap) *vertTypoLineGap = ttSHORT(info->data, info->vhea + 8);
+}
+
+STBTT_DEF int stbtt_GetFontUnderlineMetrics(const stbtt_fontinfo * info, int * position, int * thickness)
+{
+    int tab = stbtt__find_table(info->data, info->fontstart, "post");
+    if(!tab)
+        return 0;
+    *position = ttSHORT(info->data, tab + 8);
+    *thickness = ttSHORT(info->data, tab + 10);
+    return 1;
+}
+
+STBTT_DEF void stbtt_GetGlyphVMetrics(const stbtt_fontinfo * info, int glyph_index, int * advanceHeight,
+                                      int * topSideBearing)
+{
+    if(advanceHeight) *advanceHeight = ttSHORT(info->data, info->vmtx + 4 * glyph_index);
+    if(topSideBearing) *topSideBearing = ttSHORT(info->data, info->vmtx + 4 * glyph_index + 2);
+}
+
+STBTT_DEF void stbtt_GetCodepointVMetrics(const stbtt_fontinfo * info, int codepoint, int * advanceHeight,
+                                          int * topSideBearing)
+{
+    stbtt_GetGlyphVMetrics(info, stbtt_FindGlyphIndex(info, codepoint), advanceHeight, topSideBearing);
+}
+
+STBTT_DEF float stbtt_ScaleForPixelWidth(const stbtt_fontinfo * info, float width)
+{
+    int fwidth = ttSHORT(info->data, info->hhea + 10) - ttSHORT(info->data, info->hhea + 12);
+    return (float)width / fwidth;
 }
 
 STBTT_DEF float stbtt_ScaleForPixelHeight(const stbtt_fontinfo * info, float height)
@@ -3542,8 +3642,10 @@ static void stbtt__fill_active_edges_new(float * scanline, float * scanline_fill
 
                     // check if final y_crossing is blown up; no test case for this
                     if(y_final > y_bottom) {
+                        int denom = (x2 - (x1 + 1));
                         y_final = y_bottom;
-                        dy = (y_final - y_crossing) / (x2 - (x1 + 1)); // if denom=0, y_final = y_crossing, so y_final <= y_bottom
+                        if(denom != 0)
+                            dy = (y_final - y_crossing) / denom; // if denom=0, y_final = y_crossing, so y_final <= y_bottom
                     }
 
                     // in second pixel, area covered by line segment found in first pixel
@@ -4602,7 +4704,7 @@ STBTT_DEF void stbtt_MakeGlyphBitmapSubpixelPrefilter(const stbtt_fontinfo * inf
 STBTT_DEF int stbtt_PackFontRangesRenderIntoRects(stbtt_pack_context * spc, const stbtt_fontinfo * info,
                                                   stbtt_pack_range * ranges, int num_ranges, stbrp_rect * rects)
 {
-    int i, j, k, missing_glyph = -1, return_value = 1;
+    int i, j, k, missing_range = -1, missing_glyph = -1, return_value = 1;
 
     // save current values
     int old_h_over = spc->h_oversample;
@@ -4669,14 +4771,16 @@ STBTT_DEF int stbtt_PackFontRangesRenderIntoRects(stbtt_pack_context * spc, cons
                 bc->xoff2 = (x0 + r->w) * recip_h + sub_x;
                 bc->yoff2 = (y0 + r->h) * recip_v + sub_y;
 
-                if(glyph == 0)
+                if(glyph == 0) {
+                    missing_range = i;
                     missing_glyph = j;
+                }
             }
             else if(spc->skip_missing) {
                 return_value = 0;
             }
             else if(r->was_packed && r->w == 0 && r->h == 0 && missing_glyph >= 0) {
-                ranges[i].chardata_for_range[j] = ranges[i].chardata_for_range[missing_glyph];
+                ranges[i].chardata_for_range[j] = ranges[missing_range].chardata_for_range[missing_glyph];
             }
             else {
                 return_value = 0; // if any fail, report failure
@@ -4905,7 +5009,7 @@ static int stbtt__ray_intersect_bezier(float orig[2], float ray[2], float q0[2],
     }
 }
 
-static int equal(float * a, float * b)
+static int stbtt__equal(float * a, float * b)
 {
     return (a[0] == b[0] && a[1] == b[1]);
 }
@@ -4953,7 +5057,7 @@ static int stbtt__compute_crossings_x(float x, float y, int nverts, stbtt_vertex
                 q1[1] = (float)y1;
                 q2[0] = (float)x2;
                 q2[1] = (float)y2;
-                if(equal(q0, q1) || equal(q1, q2)) {
+                if(stbtt__equal(q0, q1) || stbtt__equal(q1, q2)) {
                     x0 = (int)verts[i - 1].x;
                     y0 = (int)verts[i - 1].y;
                     x1 = (int)verts[i].x;
@@ -5033,8 +5137,13 @@ STBTT_DEF unsigned char * stbtt_GetGlyphSDF(const stbtt_fontinfo * info, float s
     stbtt_GetGlyphBitmapBoxSubpixel(info, glyph, scale, scale, 0.0f, 0.0f, &ix0, &iy0, &ix1, &iy1);
 
     // if empty, return NULL
-    if(ix0 == ix1 || iy0 == iy1)
+    if(ix0 == ix1 || iy0 == iy1) {
+        if(width) *width = 0;
+        if(height) *height = 0;
+        if(xoff) *xoff = 0;
+        if(yoff) *yoff = 0;
         return NULL;
+    }
 
     ix0 -= padding;
     iy0 -= padding;
@@ -5053,6 +5162,8 @@ STBTT_DEF unsigned char * stbtt_GetGlyphSDF(const stbtt_fontinfo * info, float s
     scale_y = -scale_y;
 
     {
+        // distance from singular values (in the same units as the pixel grid)
+        const float eps = 1.0f / 1024, eps2 = eps * eps;
         int x, y, i, j;
         float * precompute;
         stbtt_vertex * verts;
@@ -5065,7 +5176,7 @@ STBTT_DEF unsigned char * stbtt_GetGlyphSDF(const stbtt_fontinfo * info, float s
                 float x0 = verts[i].x * scale_x, y0 = verts[i].y * scale_y;
                 float x1 = verts[j].x * scale_x, y1 = verts[j].y * scale_y;
                 float dist = (float)STBTT_sqrt((x1 - x0) * (x1 - x0) + (y1 - y0) * (y1 - y0));
-                precompute[i] = (dist == 0) ? 0.0f : 1.0f / dist;
+                precompute[i] = (dist < eps) ? 0.0f : 1.0f / dist;
             }
             else if(verts[i].type == STBTT_vcurve) {
                 float x2 = verts[j].x * scale_x, y2 = verts[j].y * scale_y;
@@ -5073,8 +5184,8 @@ STBTT_DEF unsigned char * stbtt_GetGlyphSDF(const stbtt_fontinfo * info, float s
                 float x0 = verts[i].x * scale_x, y0 = verts[i].y * scale_y;
                 float bx = x0 - 2 * x1 + x2, by = y0 - 2 * y1 + y2;
                 float len2 = bx * bx + by * by;
-                if(len2 != 0.0f)
-                    precompute[i] = 1.0f / (bx * bx + by * by);
+                if(len2 >= eps2)
+                    precompute[i] = 1.0f / len2;
                 else
                     precompute[i] = 0.0f;
             }
@@ -5142,8 +5253,8 @@ STBTT_DEF unsigned char * stbtt_GetGlyphSDF(const stbtt_fontinfo * info, float s
                                 float a = 3 * (ax * bx + ay * by);
                                 float b = 2 * (ax * ax + ay * ay) + (mx * bx + my * by);
                                 float c = mx * ax + my * ay;
-                                if(a == 0.0f) {  // if a is 0, it's linear
-                                    if(b != 0.0f) {
+                                if(STBTT_fabs(a) < eps2) {  // if a is 0, it's linear
+                                    if(STBTT_fabs(b) >= eps2) {
                                         res[num++] = -c / b;
                                     }
                                 }
