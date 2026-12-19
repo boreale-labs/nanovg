@@ -75,6 +75,29 @@ extern int stbi_write_tga(char const *filename, int w, int h, int comp, const vo
 #include <stdio.h>
 #include <string.h>
 #include <assert.h>
+#ifdef _WIN32
+#include <io.h>
+#include <fcntl.h>
+#include <sys/stat.h>
+#else
+#include <fcntl.h>
+#include <sys/stat.h>
+#include <unistd.h>
+#endif
+
+// nanovg patch: create output files owner-writable only (0644), never 0666.
+static FILE *stbiw__fopen_wb(const char *filename)
+{
+#ifdef _WIN32
+   int fd = _open(filename, _O_WRONLY | _O_CREAT | _O_TRUNC | _O_BINARY, _S_IREAD | _S_IWRITE);
+   return fd < 0 ? NULL : _fdopen(fd, "wb");
+#else
+   int fd = open(filename, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+   FILE *f = fd < 0 ? NULL : fdopen(fd, "wb");
+   if (fd >= 0 && !f) close(fd);
+   return f;
+#endif
+}
 
 typedef unsigned int stbiw_uint32;
 typedef int stb_image_write_test[sizeof(stbiw_uint32)==4 ? 1 : -1];
@@ -153,7 +176,7 @@ static int outfile(char const *filename, int rgb_dir, int vdir, int x, int y, in
 {
    FILE *f;
    if (y < 0 || x < 0) return 0;
-   f = fopen(filename, "wb");
+   f = stbiw__fopen_wb(filename);
    if (f) {
       va_list v;
       va_start(v, fmt);
@@ -197,7 +220,7 @@ int stbi_write_tga(char const *filename, int x, int y, int comp, const void *dat
 static void *stbi__sbgrowf(void **arr, int increment, int itemsize)
 {
    int m = *arr ? 2*stbi__sbm(*arr)+increment : increment+1;
-   void *p = realloc(*arr ? stbi__sbraw(*arr) : 0, itemsize * m + sizeof(int)*2);
+   void *p = realloc(*arr ? stbi__sbraw(*arr) : 0, (size_t)itemsize * (size_t)m + sizeof(int)*2);
    assert(p);
    if (p) {
       if (!*arr) ((int *) p)[1] = 0;
@@ -407,8 +430,8 @@ unsigned char *stbi_write_png_to_mem(unsigned char *pixels, int stride_bytes, in
    if (stride_bytes == 0)
       stride_bytes = x * n;
 
-   filt = (unsigned char *) malloc((x*n+1) * y); if (!filt) return 0;
-   line_buffer = (signed char *) malloc(x * n); if (!line_buffer) { free(filt); return 0; }
+   filt = (unsigned char *) malloc(((size_t)x*n+1) * (size_t)y); if (!filt) return 0;
+   line_buffer = (signed char *) malloc((size_t)x * n); if (!line_buffer) { free(filt); return 0; }
    for (j=0; j < y; ++j) {
       static int mapping[] = { 0,1,2,3,4 };
       static int firstmap[] = { 0,1,0,5,6 };
@@ -447,7 +470,7 @@ unsigned char *stbi_write_png_to_mem(unsigned char *pixels, int stride_bytes, in
       }
       // when we get here, best contains the filter type, and line_buffer contains the data
       filt[j*(x*n+1)] = (unsigned char) best;
-      memcpy(filt+j*(x*n+1)+1, line_buffer, x*n);
+      memcpy(filt+(size_t)j*((size_t)x*n+1)+1, line_buffer, (size_t)x*n);
    }
    free(line_buffer);
    zlib = stbi_zlib_compress(filt, y*( x*n+1), &zlen, 8); // increase 8 to get smaller but use more memory
@@ -492,7 +515,7 @@ int stbi_write_png(char const *filename, int x, int y, int comp, const void *dat
    int len;
    unsigned char *png = stbi_write_png_to_mem((unsigned char *) data, stride_bytes, x, y, comp, &len);
    if (!png) return 0;
-   f = fopen(filename, "wb");
+   f = stbiw__fopen_wb(filename);
    if (!f) { free(png); return 0; }
    fwrite(png, 1, len, f);
    fclose(f);
