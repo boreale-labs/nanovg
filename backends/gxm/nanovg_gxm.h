@@ -1715,7 +1715,7 @@ static int gxmnvg__allocFragUniforms(GXMNVGcontext *gxm, int n) {
     if (gxm->nuniforms + n > gxm->cuniforms) {
         unsigned char *uniforms;
         int cuniforms = gxmnvg__maxi(gxm->nuniforms + n, 128) + gxm->cuniforms / 2; // 1.5x Overallocate
-        uniforms = (unsigned char *) realloc(gxm->uniforms, structSize * cuniforms);
+        uniforms = (unsigned char *) realloc(gxm->uniforms, (size_t)structSize * (size_t)cuniforms);
         if (uniforms == NULL)
             return -1;
         gxm->uniforms = uniforms;

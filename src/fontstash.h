@@ -1072,9 +1072,9 @@ FONScontext* fonsCreateInternal(FONSparams* params)
 	// Create texture for the cache.
 	stash->itw = 1.0f/stash->params.width;
 	stash->ith = 1.0f/stash->params.height;
-	stash->texData = (unsigned char*)malloc(stash->params.width * stash->params.height);
+	stash->texData = (unsigned char*)malloc((size_t)stash->params.width * (size_t)stash->params.height);
 	if (stash->texData == NULL) goto error;
-	memset(stash->texData, 0, stash->params.width * stash->params.height);
+	memset(stash->texData, 0, (size_t)stash->params.width * (size_t)stash->params.height);
 
 	stash->dirtyRect[0] = stash->params.width;
 	stash->dirtyRect[1] = stash->params.height;
@@ -2374,7 +2374,7 @@ int fonsExpandAtlas(FONScontext* stash, int width, int height)
 			return 0;
 	}
 	// Copy old texture data over.
-	data = (unsigned char*)malloc(width * height);
+	data = (unsigned char*)malloc((size_t)width * (size_t)height);
 	if (data == NULL)
 		return 0;
 	for (i = 0; i < stash->params.height; i++) {
@@ -2385,7 +2385,7 @@ int fonsExpandAtlas(FONScontext* stash, int width, int height)
 			memset(dst+stash->params.width, 0, width - stash->params.width);
 	}
 	if (height > stash->params.height)
-		memset(&data[stash->params.height * width], 0, (height - stash->params.height) * width);
+		memset(&data[(size_t)stash->params.height * (size_t)width], 0, (size_t)(height - stash->params.height) * (size_t)width);
 
 	free(stash->texData);
 	stash->texData = data;
@@ -2427,9 +2427,9 @@ int fonsResetAtlas(FONScontext* stash, int width, int height)
 	fons__atlasReset(stash->atlas, width, height);
 
 	// Clear texture data.
-	stash->texData = (unsigned char*)realloc(stash->texData, width * height);
+	stash->texData = (unsigned char*)realloc(stash->texData, (size_t)width * (size_t)height);
 	if (stash->texData == NULL) return 0;
-	memset(stash->texData, 0, width * height);
+	memset(stash->texData, 0, (size_t)width * (size_t)height);
 
 	// Reset dirty rect
 	stash->dirtyRect[0] = width;

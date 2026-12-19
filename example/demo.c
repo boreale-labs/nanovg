@@ -1214,7 +1214,7 @@ static void flipHorizontal(unsigned char* image, int w, int h, int stride)
 
 void saveScreenShot(int w, int h, int premult, const char* name)
 {
-	unsigned char* image = (unsigned char*)malloc(w*h*4);
+	unsigned char* image = (unsigned char*)malloc((size_t)w*(size_t)h*4);
 	if (image == NULL)
 		return;
 	glReadPixels(0, 0, w, h, GL_RGBA, GL_UNSIGNED_BYTE, image);
