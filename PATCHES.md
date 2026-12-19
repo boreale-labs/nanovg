@@ -13,3 +13,33 @@ Changes made to clear CodeQL alerts (`cpp/world-writable-file-creation`,
   (mode `0666`).
 - Buffer sizes in `stbi__sbgrowf` and in the PNG encoder are computed in `size_t`
   instead of `int`.
+
+## `src/stb_image.h`, `src/stb_dxt.h`, `src/stb_truetype.h` (stb, public domain / MIT)
+
+Synced with `nothings/stb` on 2026-12-19: `stb_image.h` v2.34, `stb_truetype.h`
+v1.28, `stb_dxt.h` v1.13. Same versions as the copies in Aurore.
+
+- `stb_dxt.h`: upstream file, no local change.
+- `stb_image.h`: upstream file plus one change. `memcpy(dest, cur, (size_t) x*img_n)`
+  in the PNG unfilter code computes the length in `size_t` (CodeQL
+  `cpp/integer-multiplication-cast-to-long`). The other `size_t` change made for
+  the same alert is no longer needed: upstream now uses `stbi__malloc_mad4`.
+- `stb_truetype.h`: not an upstream file. It is v1.28 with two local changes, kept
+  when updating. Upstream's own fixes were ported by hand (the layout differs, so
+  a merge does not apply).
+  - The streaming option (`STBTT_STREAM_TYPE`, from htcw): data is read through
+    `ttBYTE/ttUSHORT/ttSHORT/ttULONG(data, offset)` instead of pointer
+    arithmetic; the file is also reformatted.
+  - Glyph parsing bounded by the glyph's data (CVE-2026-18497).
+  - Ported from 1.27/1.28: symbol cmap fallback, cmap format 4 `idDelta` applied
+    to `glyphIdArray` entries, `stbtt_GetGlyphBox` return value for CFF,
+    `start_off` look-ahead at the end of a contour, composite glyph transform
+    (no double scaling, `SCALED_COMPONENT_OFFSET`), missing `return` in the CFF
+    subroutine lookup, GPOS minor version 1, extension lookups (type 9) and value
+    format 68, kerning falls back to the `kern` table when GPOS gives 0, no
+    division by zero in the rasterizer, missing-glyph copy across ranges, `equal`
+    renamed `stbtt__equal`, empty SDF bitmaps zero their outputs, SDF epsilon,
+    and the new vertical metrics, underline metrics and `stbtt_ScaleForPixelWidth`.
+  - Not ported: `stbtt_GetFontNameDefault` and its UTF-16 conversion (not used here;
+    the streaming mode would need its own copy), the `const int *` of
+    `array_of_unicode_codepoints`, and comment-only changes.
