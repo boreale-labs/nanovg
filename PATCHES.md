@@ -20,9 +20,9 @@ Synced with `nothings/stb` on 2026-12-19: `stb_image.h` v2.34, `stb_truetype.h`
 v1.28, `stb_dxt.h` v1.13. Same versions as the copies in Aurore.
 
 - `stb_dxt.h`: upstream file, no local change.
-- `stb_image.h`: upstream file plus one change. `memcpy(dest, cur, (size_t) x*img_n)`
-  in the PNG unfilter code computes the length in `size_t` (CodeQL
-  `cpp/integer-multiplication-cast-to-long`). The other `size_t` change made for
+- `stb_image.h`: upstream file plus two changes, both computing a length in `size_t`
+  (CodeQL `cpp/integer-multiplication-cast-to-long`): `memcpy(dest, cur, (size_t) x*img_n)`
+  in the PNG unfilter code, and the `memset` of the JPEG coefficients (`w2 * h2 * sizeof(short)`). The other `size_t` change made for
   the same alert is no longer needed: upstream now uses `stbi__malloc_mad4`.
 - `stb_truetype.h`: not an upstream file. It is v1.28 with two local changes, kept
   when updating. Upstream's own fixes were ported by hand (the layout differs, so
