@@ -54,3 +54,13 @@ single-level texture costs about 41 ms per update (block layout, pixel-by-pixel 
 conversion); two levels cost about 0.4 ms. Sampling stays on level 0, so the picture
 is the same. Off by default: Switch (deko3d) and desktop GL are unchanged. Not
 tested on a PS5 (no console). The CI job `gl` compiles it with `-DNVG_PS5`.
+
+## Switch 2 (drako3d), checked 2026-12-20
+
+No patch: the deko3d backend (`backends/deko3d/`) compiles unchanged against
+[drako3d](https://github.com/ouncebrew/drako3d) (deko3d's API on the Switch 2's GPU)
+with libounce, in the `deko3d backend (Switch 2, drako3d)` CI job (pins of Aurore's
+`switch2/scripts/Dockerfile`: ounce-devkit, drakotools, drako3d). Compile only, never
+run on a console. The prebuilt `.dksh` shaders are Maxwell's and must never be loaded on
+a Switch 2: the app builds them with `uam2` (Aurore's `switch2` job checks it).
+
