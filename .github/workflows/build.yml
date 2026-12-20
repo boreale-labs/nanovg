@@ -65,6 +65,9 @@ jobs:
         run: sudo apt-get install -y --no-install-recommends libgl-dev
       - name: Compile the GL backend
         run: ${{ matrix.cc }} -std=c99 -Wall -D${{ matrix.api }} -Isrc -Ibackends/gl -c ci/gl_compile.c -o /dev/null
+      - name: Compile the GL3 backend with two-level mips (PS5)
+        if: matrix.api == 'CHECK_GL3'
+        run: ${{ matrix.cc }} -std=c99 -Wall -DNVG_PS5 -Isrc -Ibackends/gl -c ci/gl_compile.c -o /dev/null
 
   shaders:
     name: deko3d shaders match their prebuilt binaries
