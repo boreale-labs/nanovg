@@ -43,3 +43,14 @@ v1.28, `stb_dxt.h` v1.13. Same versions as the copies in Aurore.
   - Not ported: `stbtt_GetFontNameDefault` and its UTF-16 conversion (not used here;
     the streaming mode would need its own copy), the `const int *` of
     `array_of_unicode_codepoints`, and comment-only changes.
+
+## `backends/gl/nanovg_gl.h`: two-level mips (PS5)
+
+Not an upstream change. With `NANOVG_GL_TWO_MIPS` (implied by `NVG_PS5`, GL3 and GLES3
+only), a texture created without `NVG_IMAGE_GENERATE_MIPMAPS` gets immutable
+two-level storage (`glTexStorage2D`, `GL_TEXTURE_MAX_LEVEL` 0) instead of a single
+`glTexImage2D` level, then level 0 is uploaded with `glTexSubImage2D`. On the PS5 a
+single-level texture costs about 41 ms per update (block layout, pixel-by-pixel CPU
+conversion); two levels cost about 0.4 ms. Sampling stays on level 0, so the picture
+is the same. Off by default: Switch (deko3d) and desktop GL are unchanged. Not
+tested on a PS5 (no console). The CI job `gl` compiles it with `-DNVG_PS5`.
