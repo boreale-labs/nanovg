@@ -5,7 +5,9 @@
 #   sdlgpu   SDL3's headers (apt: libsdl3-dev)
 #   gxm      vitasdk (-DCMAKE_TOOLCHAIN_FILE=$VITASDK/share/vita.toolchain.cmake)
 #   citro3d  devkitARM (-DCMAKE_TOOLCHAIN_FILE=/opt/devkitpro/cmake/3DS.cmake)
-#   deko3d   devkitA64 (-DCMAKE_TOOLCHAIN_FILE=/opt/devkitpro/cmake/Switch.cmake)
+#   deko3d   devkitA64 (-DCMAKE_TOOLCHAIN_FILE=/opt/devkitpro/cmake/Switch.cmake), or on a
+#            Switch 2 libounce's and drako3d's (`. $DEVKITPRO/switch2vars.sh`, then
+#            aarch64-none-elf-cmake, as the `deko3d-switch2` job does)
 #   ps4      the host compiler: the shader arrays are plain data
 cmake_minimum_required(VERSION 3.25)
 project(nanovg_backends C CXX)
@@ -58,8 +60,9 @@ elseif (NANOVG_BACKEND STREQUAL "citro3d")
     target_sources(nvg_check PRIVATE citro3d_compile.cpp)
     target_include_directories(nvg_check PRIVATE "${root}/backends/citro3d" "${gen}")
 elseif (NANOVG_BACKEND STREQUAL "deko3d")
-    nvg_sdk_include(switch.h /opt/devkitpro/libnx/include)
-    nvg_sdk_include(deko3d.hpp /opt/devkitpro/libnx/include /opt/devkitpro/portlibs/switch/include)
+    nvg_sdk_include(switch.h /opt/devkitpro/libnx/include /opt/devkitpro/libounce/include)
+    nvg_sdk_include(deko3d.hpp /opt/devkitpro/libnx/include /opt/devkitpro/portlibs/switch/include
+                    /opt/devkitpro/libounce/include)
     # dk_shaders.h as the app's build makes it: the prebuilt shaders as byte arrays
     set(gen "${CMAKE_CURRENT_BINARY_DIR}/gen")
     file(MAKE_DIRECTORY "${gen}")
