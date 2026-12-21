@@ -431,8 +431,9 @@ int main(int arg, char ** argv)
 ////   of C library functions used by stb_truetype, e.g. if you don't
 ////   link with the C runtime library.
 
-#ifdef STB_TRUETYPE_IMPLEMENTATION
-// #define your own (u)stbtt_int8/16/32 before including to override this
+// #define your own (u)stbtt_int8/16/32 before including to override this. Outside the
+// implementation guard: the declarations below (stbtt_uint32 in the SVG and name
+// functions) need them when a file includes the header without the implementation.
 #ifndef stbtt_uint8
     typedef unsigned char   stbtt_uint8;
     typedef signed   char   stbtt_int8;
@@ -441,6 +442,8 @@ int main(int arg, char ** argv)
     typedef unsigned int    stbtt_uint32;
     typedef signed   int    stbtt_int32;
 #endif
+
+#ifdef STB_TRUETYPE_IMPLEMENTATION
 
 typedef char stbtt__check_size32[sizeof(stbtt_int32) == 4 ? 1 : -1];
 typedef char stbtt__check_size16[sizeof(stbtt_int16) == 2 ? 1 : -1];

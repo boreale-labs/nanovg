@@ -64,3 +64,10 @@ with libounce, in the `deko3d backend (Switch 2, drako3d)` CI job (pins of Auror
 run on a console. The prebuilt `.dksh` shaders are Maxwell's and must never be loaded on
 a Switch 2: the app builds them with `uam2` (Aurore's `switch2` job checks it).
 
+
+## `src/stb_truetype.h`: integer types outside the implementation guard (2026-12-21)
+
+`stbtt_uint8` to `stbtt_int32` were typedef'd only under `STB_TRUETYPE_IMPLEMENTATION`, but
+the declarations of the SVG and font-name functions use `stbtt_uint32`, so a file that
+includes the header without the implementation (Aurore's tests) did not compile. The
+typedefs now come before the guard. The `build.yml` `core` job includes the header alone.
