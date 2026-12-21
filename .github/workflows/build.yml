@@ -49,6 +49,11 @@ jobs:
         run: |
           ${{ matrix.cc }} -std=c99 -Wall -Isrc -c ci/fontstash_compile.c -o /dev/null
           ${{ matrix.cc }} -std=c99 -Wall -DSTREAM -Isrc -c ci/fontstash_compile.c -o /dev/null
+      - name: Include stb_truetype.h without its implementation (C99 and C++23)
+        run: |
+          printf '#include "stb_truetype.h"\nstbtt_fontinfo f;\n' > /tmp/stbtt_header_only.c
+          ${{ matrix.cc }} -x c -std=c99 -Wall -Isrc -c /tmp/stbtt_header_only.c -o /dev/null
+          ${{ matrix.cc }} -x c++ -std=c++23 -Wall -Isrc -c /tmp/stbtt_header_only.c -o /dev/null
       - name: Compile fontstash (in memory and streaming, C++23)
         run: |
           ${{ matrix.cc }} -x c++ -std=c++23 -Wall -Isrc -c ci/fontstash_compile.c -o /dev/null
