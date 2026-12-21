@@ -71,3 +71,12 @@ a Switch 2: the app builds them with `uam2` (Aurore's `switch2` job checks it).
 the declarations of the SVG and font-name functions use `stbtt_uint32`, so a file that
 includes the header without the implementation (Aurore's tests) did not compile. The
 typedefs now come before the guard. The `build.yml` `core` job includes the header alone.
+
+## `src/stb_truetype.h`: GPOS lookup list offset (2026-12-21)
+
+`stbtt_GetGlyphKernAdvance` found no kerning in a font whose pairs are in GPOS (Aurore's
+text font, Inter): the lookup list was read at `lookupListOffset` from the start of the
+font instead of from the start of the GPOS table (`info->gpos + lookupListOffset`), in
+`stbtt__GetGlyphGPOSInfoAdvance` and `stbtt_KernTableCheck`. Text drawn through this copy
+had no kerning. Checked against stb 1.28's own copy on Aurore's three fonts: same advances
+for every pair.
