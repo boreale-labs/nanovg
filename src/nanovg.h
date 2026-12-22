@@ -609,6 +609,7 @@ int nvgCopyFallbackFonts(NVGcontext* ctx, int from, int to);
 struct NVGfontRasterizer {
 	void* userPtr;
 	int subpixel;
+	int before;
 	int tones;
 	int (*measure)(void* uptr, int glyph, float size, float shift, int* x0, int* y0, int* x1, int* y1, float* advance);
 	int (*render)(void* uptr, int glyph, float size, float shift, float tone, unsigned char* output, int width, int height, int stride);

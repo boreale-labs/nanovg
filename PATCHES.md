@@ -76,7 +76,7 @@ caller's (`FONSrasterizer`: measure a glyph, draw its coverage), such as DirectW
 CoreText or FreeType with the user's settings; the atlas, the fallbacks and the
 line metrics stay fontstash's, and the kerning too unless it has its own (`kern`): the
 FreeType build of fontstash reads the `kern` table alone, which recent fonts replace by GPOS. With `subpixel` above 1 the font's advances are not
-rounded to whole pixels and each glyph is drawn at the nearest fraction of a pixel, one
+rounded to whole pixels and each glyph is drawn at the nearest fraction of a pixel (or the one before: `before`), one
 picture per fraction in the atlas (`FONSglyph.phase`). With `tones` above 1 it is told the
 luminance of the text, as systems thicken dark text more than light text. A font without a rasterizer is
 drawn and measured as before. `ci/rasterizer_test.c` checks both, and a glyph the

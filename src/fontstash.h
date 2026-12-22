@@ -101,6 +101,9 @@ struct FONSrasterizer {
 	// advances are rounded to whole pixels, as fontstash does; above, they are kept as
 	// they are and the glyph drawn at the nearest 1/subpixel.
 	int subpixel;
+	// 1: at the 1/subpixel before the pen, as Qt does (and as it, a pen less than 1/64 short of
+	// one is on it), not at the nearest.
+	int before;
 	// Shades of text it draws differently, 1 to 16: systems thicken dark text and not light
 	// text. With 1 (or less) a glyph has one picture whatever the colour (`tone` is 0).
 	int tones;
@@ -1845,7 +1848,7 @@ static float fons__snap(const FONSfont* font, float x, int* phase)
 		*phase = 0;
 		return x;
 	}
-	x += 0.5f / steps;
+	x += font->rasterizer.before ? 1/64.0f : 0.5f / steps;
 	whole = floorf(x);
 	*phase = fons__mini(steps - 1, (int)((x - whole) * steps));
 	return whole;

@@ -2729,6 +2729,7 @@ int nvgSetFontRasterizer(NVGcontext* ctx, int font, const NVGfontRasterizer* ras
 	if (rasterizer == NULL) return fonsSetFontRasterizer(ctx->fs, font, NULL);
 	r.userPtr = rasterizer->userPtr;
 	r.subpixel = rasterizer->subpixel;
+	r.before = rasterizer->before;
 	r.tones = rasterizer->tones;
 	r.measure = rasterizer->measure;
 	r.render = rasterizer->render;
