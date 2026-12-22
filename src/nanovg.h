@@ -697,6 +697,25 @@ void nvgStencil(NVGcontext* ctx);
 void nvgStencilClear(NVGcontext* ctx);
 
 //
+// Backdrop blur
+//
+// Blurs what the frame has drawn so far under a rectangle, for a surface that lets it
+// show through (a translucent bar, a sheet). The rectangle is in the current transform's
+// coordinates; sigma is the Gaussian's standard deviation in the same unit (a CSS
+// blur(20px) is sigma 20). On success returns 1 and sets paint, to be passed to
+// nvgFillPaint() with the same transform: filling any shape inside the rectangle with it
+// shows the blurred backdrop. Content just outside the rectangle takes part in the blur.
+//
+// Returns 0 and draws nothing where the backend cannot do it (only OpenGL 3 and OpenGL
+// ES 2 and 3 can, consoles left out), between nvgStencil() and nvgStencilClear(), or when
+// the rectangle is off the view: fill with an opaque color instead.
+//
+// The paint is valid until the next nvgBackdropBlur() or the end of the frame. Each call
+// sends the pending drawing to the GPU and reads the framebuffer back into a texture:
+// use it for one or two surfaces of a screen, not for every cell of a list.
+int nvgBackdropBlur(NVGcontext* ctx, float x, float y, float w, float h, float sigma, NVGpaint* paint);
+
+//
 // Internal Render API
 //
 enum NVGtexture {
@@ -761,6 +780,11 @@ struct NVGparams {
 	void (*renderStroke)(void* uptr, NVGpaint* paint, NVGcompositeOperationState compositeOperation, NVGscissor* scissor, float fringe, float strokeWidth, const NVGpath* paths, int npaths);
 	void (*renderTriangles)(void* uptr, NVGpaint* paint, NVGcompositeOperationState compositeOperation, NVGscissor* scissor, const NVGvertex* verts, int nverts, float fringe);
 	void (*renderDelete)(void* uptr);
+	// Optional (NULL: no backdrop blur). Draws what is queued, then blurs the framebuffer
+	// under bounds (x, y, w, h in view units, inside the view) by sigma. Returns an image,
+	// 0 on failure, and the place of the whole image in the view (x, y, w, h). The image
+	// stays the backend's.
+	int (*renderBackdropBlur)(void* uptr, const float* bounds, float sigma, float* place);
 };
 typedef struct NVGparams NVGparams;
 

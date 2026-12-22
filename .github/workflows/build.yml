@@ -6,7 +6,7 @@ name: build
 # backends compile too, in the SDK images Aurore uses (ci/CMakeLists.txt, one backend per
 # configure): SDL_GPU with SDL3's headers, deko3d, citro3d and GXM with devkitA64,
 # devkitARM and vitasdk, PS4's shader arrays with the host compiler. Compile only: nothing
-# is linked or run.
+# is linked or run, but for the tests of the core and of the GL backdrop blur (Mesa).
 on:
   pull_request:
   push:
@@ -77,6 +77,28 @@ jobs:
       - name: Compile the GL3 backend with two-level mips (PS5)
         if: matrix.api == 'CHECK_GL3'
         run: ${{ matrix.cc }} -std=c99 -Wall -DNVG_PS5 -Isrc -Ibackends/gl -c ci/gl_compile.c -o /dev/null
+
+  gl-blur:
+    name: Backdrop blur (${{ matrix.api }}, software rendering)
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { api: GL3, libs: -lGL }
+          - { api: GLES2, libs: -lGLESv2 }
+          - { api: GLES3, libs: -lGLESv2 }
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+      - name: Install EGL, OpenGL and Mesa's software renderer
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends libgl-dev libgles-dev libegl-dev libegl-mesa0 libgl1-mesa-dri
+      - name: Compare the blur with a computed Gaussian
+        run: |
+          gcc -std=c99 -O2 -Wall -DCHECK_${{ matrix.api }} -Isrc -Ibackends/gl ci/gl_blur_test.c src/nanovg.c -lEGL ${{ matrix.libs }} -lm -o gl_blur_test
+          ./gl_blur_test
 
   shaders:
     name: deko3d shaders match their prebuilt binaries
