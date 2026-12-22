@@ -1355,10 +1355,26 @@ error:
 	return FONS_INVALID;
 }
 
+// Store the normalized vertical metrics: the real ones are got by multiplying
+// them by the font size. A line is 1 em tall whatever the font, and the font's
+// own height (its ascent and descent, in em as the glyphs are) is centred on it,
+// what is over going out on both sides, like a CSS `line-height: 1`. The middle
+// of a line is thus the one the systems centre a text on.
+static void fons__setVMetrics(FONSfont* font)
+{
+	int ascent, descent, lineGap;
+	float scale = fons__tt_getPixelHeightScale(&font->font, 1.0f);
+
+	fons__tt_getFontVMetrics(&font->font, &ascent, &descent, &lineGap);
+	font->lineh = 1.0f;
+	font->ascender = 0.5f + (float)(ascent + descent) * 0.5f * scale;
+	font->descender = font->ascender - font->lineh;
+}
+
 #ifdef FONTSTASH_STREAM_IMPLEMENTATION
 
 int fonsAddFontStream(FONScontext* stash, const char* name, FONSstream* stream, int freeData, int fontIndex) {
-	int i, ascent, descent, fh, lineGap;
+	int i;
 	FONSfont* font;
 
 	int idx = fons__allocFont(stash);
@@ -1382,14 +1398,7 @@ int fonsAddFontStream(FONScontext* stash, const char* name, FONSstream* stream, 
 	stash->nscratch = 0;
 	if (!fons__tt_loadFont(stash, &font->font, stream, fontIndex)) goto error;
 
-	// Store normalized line height. The real line height is got
-	// by multiplying the lineh by font size.
-	fons__tt_getFontVMetrics( &font->font, &ascent, &descent, &lineGap);
-	ascent += lineGap;
-	fh = ascent - descent;
-	font->ascender = (float)ascent / (float)fh;
-	font->descender = (float)descent / (float)fh;
-	font->lineh = font->ascender - font->descender;
+	fons__setVMetrics(font);
 
 	return idx;
 
@@ -1467,7 +1476,7 @@ error:
 
 int fonsAddFontMem(FONScontext* stash, const char* name, unsigned char* data, int dataSize, int freeData, int fontIndex)
 {
-	int i, ascent, descent, fh, lineGap;
+	int i;
 	FONSfont* font;
 
 	int idx = fons__allocFont(stash);
@@ -1493,14 +1502,7 @@ int fonsAddFontMem(FONScontext* stash, const char* name, unsigned char* data, in
 	stash->nscratch = 0;
 	if (!fons__tt_loadFont(stash, &font->font, data, dataSize, fontIndex)) goto error;
 
-	// Store normalized line height. The real line height is got
-	// by multiplying the lineh by font size.
-	fons__tt_getFontVMetrics( &font->font, &ascent, &descent, &lineGap);
-	ascent += lineGap;
-	fh = ascent - descent;
-	font->ascender = (float)ascent / (float)fh;
-	font->descender = (float)descent / (float)fh;
-	font->lineh = font->ascender - font->descender;
+	fons__setVMetrics(font);
 
 	return idx;
 

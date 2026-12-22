@@ -139,3 +139,13 @@ give a bold face bold fallbacks, and to know which font draws a character.
 Not an upstream change. Fonts placed on whole pixels rounded the letter spacing with the
 kerning: 0.25 px was nothing and 0.5 px a whole pixel after each letter. The kerning alone is
 rounded now and the spacing adds up; each glyph is still drawn on a whole pixel.
+
+## `src/fontstash.h`: the middle of a line
+
+Not upstream's behaviour. fontstash divided a font's ascent (its line gap added) and descent
+by their sum, while glyphs are scaled by the em: a text aligned to the top, the middle or
+the bottom was drawn too high when the font is taller than its em, by 0.1 em with
+Noto Sans. `fons__setVMetrics()` keeps the line 1 em tall, so no layout moves, and centres
+the font's own ascent and descent on it. A font whose ascent and descent make 1 em (the
+Switch's, 0.88 and 0.12) is drawn as before; a baseline alignment never changes.
+`ci/vertical_metrics_test.c` checks it.
