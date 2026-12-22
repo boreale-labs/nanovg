@@ -36,7 +36,7 @@ static void b_tri(void* u, NVGpaint* p, NVGcompositeOperationState c, NVGscissor
 #define CHECK(c) do { if (!(c)) { fprintf(stderr, "FAIL %d: %s\n", __LINE__, #c); fails++; } } while (0)
 
 // Boxes 4 wide and 6 high on the baseline, `advance` wide; the value drawn is 100 + 100 * shift
-typedef struct { int measured, rendered, destroyed, refuse; float advance; } Boxes;
+typedef struct { int measured, rendered, destroyed, refuse; float advance, tone; } Boxes;
 static int box_measure(void* u, int glyph, float size, float shift, int* x0, int* y0, int* x1, int* y1, float* advance)
 {
 	Boxes* b = (Boxes*)u; (void)glyph; (void)shift;
@@ -46,10 +46,11 @@ static int box_measure(void* u, int glyph, float size, float shift, int* x0, int
 	*x0 = 1; *x1 = 5; *y0 = -6; *y1 = 0; *advance = b->advance;
 	return 1;
 }
-static int box_render(void* u, int glyph, float size, float shift, unsigned char* out, int w, int h, int stride)
+static int box_render(void* u, int glyph, float size, float shift, float tone, unsigned char* out, int w, int h, int stride)
 {
 	Boxes* b = (Boxes*)u; int x, y; (void)glyph; (void)size;
 	b->rendered++;
+	b->tone = tone;
 	CHECK(w == 4 && h == 6);
 	for (y = 0; y < h; y++) for (x = 0; x < w; x++) out[y * stride + x] = (unsigned char)(100 + 100 * shift);
 	return 1;
@@ -73,12 +74,12 @@ static int texel(int i) { return atlas[(int)(quads[i][3] * ATLAS + 1.5f) * ATLAS
 int main(int argc, char** argv)
 {
 	NVGparams p; NVGcontext* vg; NVGfontRasterizer r;
-	Boxes whole, quarter, refused;
+	Boxes whole, quarter, shades, refused;
 	const char* ttf = argc > 1 ? argv[1] : "example/Roboto-Regular.ttf";
-	int own, a, b, c, i, n;
+	int own, a, b, c, d, i, n;
 	float before, after;
 	memset(&p, 0, sizeof p); memset(&r, 0, sizeof r);
-	memset(&whole, 0, sizeof whole); memset(&quarter, 0, sizeof quarter); memset(&refused, 0, sizeof refused);
+	memset(&whole, 0, sizeof whole); memset(&quarter, 0, sizeof quarter); memset(&shades, 0, sizeof shades); memset(&refused, 0, sizeof refused);
 	p.renderCreate = b_create; p.renderCreateTexture = b_ctex; p.renderDeleteTexture = b_dtex;
 	p.renderUpdateTexture = b_utex; p.renderGetTextureSize = b_gtex; p.renderViewport = b_vp;
 	p.renderCancel = b_none; p.renderFlush = b_none; p.renderFill = b_fill; p.renderStroke = b_stroke;
@@ -89,7 +90,8 @@ int main(int argc, char** argv)
 	a = nvgCreateFont(vg, "whole", ttf);
 	b = nvgCreateFont(vg, "quarter", ttf);
 	c = nvgCreateFont(vg, "refused", ttf);
-	if (own < 0 || a < 0 || b < 0 || c < 0) { fprintf(stderr, "font not found: %s\n", ttf); return 2; }
+	d = nvgCreateFont(vg, "shades", ttf);
+	if (d < 0 || own < 0 || a < 0 || b < 0 || c < 0) { fprintf(stderr, "font not found: %s\n", ttf); return 2; }
 
 	r.measure = box_measure; r.render = box_render; r.destroy = box_destroy;
 	CHECK(nvgSetFontRasterizer(vg, 99, &r) == 0);
@@ -123,6 +125,23 @@ int main(int argc, char** argv)
 		CHECK(texel(i) == 100 + 25 * (q % 4));
 	}
 
+	// Shades: one picture for each, none more when the font has a single one
+	CHECK(quarter.tone == 0.0f);
+	shades.advance = 6; r.userPtr = &shades; r.subpixel = 1; r.tones = 3;
+	CHECK(nvgSetFontRasterizer(vg, d, &r) == 1);
+	nvgBeginFrame(vg, 400, 100, 1);
+	nvgFontFaceId(vg, d);
+	nvgFontSize(vg, 20);
+	for (i = 0; i < 2; i++) {
+		nvgFillColor(vg, nvgRGB(0, 0, 0)); nvgText(vg, 10, 50, "n", NULL); CHECK(i || shades.tone == 0.0f);
+		nvgFillColor(vg, nvgRGB(120, 120, 120)); nvgText(vg, 10, 50, "n", NULL); CHECK(i || shades.tone == 0.5f);
+		nvgFillColor(vg, nvgRGB(250, 250, 250)); nvgText(vg, 10, 50, "n", NULL); CHECK(shades.tone == 1.0f);
+		nvgTextBounds(vg, 10, 50, "n", NULL, NULL);
+	}
+	nvgEndFrame(vg);
+	CHECK(shades.rendered == 3);
+	r.tones = 1;
+
 	// A glyph it refuses is drawn as without it
 	refused.refuse = 1; r.userPtr = &refused; r.subpixel = 1;
 	before = draw(vg, own, 10, "Aurora");
@@ -136,7 +155,7 @@ int main(int argc, char** argv)
 	CHECK(whole.destroyed == 1);
 	CHECK(draw(vg, a, 10, "nnnn") == draw(vg, own, 10, "nnnn"));
 	nvgDeleteInternal(vg);
-	CHECK(whole.destroyed == 1 && quarter.destroyed == 1 && refused.destroyed == 1);
+	CHECK(whole.destroyed == 1 && quarter.destroyed == 1 && shades.destroyed == 1 && refused.destroyed == 1);
 	if (fails == 0) printf("rasterizer: OK\n");
 	return fails != 0;
 }

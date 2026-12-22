@@ -79,6 +79,7 @@ struct FONStextIter {
 	float kern_adjust;
 	unsigned int codepoint;
 	short isize, iblur, idilate;
+	float tone;
 	struct FONSfont* font;
 	int prevGlyphIndex;
 	const char* str;
@@ -100,11 +101,15 @@ struct FONSrasterizer {
 	// advances are rounded to whole pixels, as fontstash does; above, they are kept as
 	// they are and the glyph drawn at the nearest 1/subpixel.
 	int subpixel;
+	// Shades of text it draws differently, 1 to 16: systems thicken dark text and not light
+	// text. With 1 (or less) a glyph has one picture whatever the colour (`tone` is 0).
+	int tones;
 	// The box the glyph covers when drawn `shift` (0 to 1) pixel to the right, and its
 	// advance. 0: this glyph is left to fontstash's own rasterizer.
 	int (*measure)(void* uptr, int glyph, float size, float shift, int* x0, int* y0, int* x1, int* y1, float* advance);
-	// The coverage (0 to 255) of that box into `output`, which is zero when called.
-	int (*render)(void* uptr, int glyph, float size, float shift, unsigned char* output, int width, int height, int stride);
+	// The coverage (0 to 255) of that box into `output`, which is zero when called, for text
+	// of luminance `tone` (0 black, 1 white; the nearest of the `tones` shades).
+	int (*render)(void* uptr, int glyph, float size, float shift, float tone, unsigned char* output, int width, int height, int stride);
 	// Called once, when the font goes or gets another rasterizer. May be NULL.
 	void (*destroy)(void* uptr);
 };
@@ -173,6 +178,8 @@ void fonsSetSpacing(FONScontext* s, float spacing);
 void fonsSetBlur(FONScontext* s, float blur);
 void fonsSetDilate(FONScontext* s, float dilate);
 void fonsSetAlign(FONScontext* s, int align);
+// The luminance of the text (0 black, 1 white), for a rasterizer that has `tones`. 0 at first.
+void fonsSetTone(FONScontext* s, float tone);
 void fonsSetFont(FONScontext* s, int font);
 
 // Draw text
@@ -404,6 +411,7 @@ struct FONSglyph
 	short xadv,xoff,yoff;
 	unsigned char color;
 	unsigned char fallback; // from one of the fallback fonts
+	unsigned char tone; // the shade it is drawn for, one of the rasterizer's `tones`
 	unsigned char phase; // the position in the pixel it is drawn at, in 1/subpixel
 	float advance; // xadv, not rounded to a tenth of a pixel
 };
@@ -443,6 +451,7 @@ struct FONSstate
 	float blur;
 	float dilate;
 	float spacing;
+	float tone;
 };
 typedef struct FONSstate FONSstate;
 
@@ -1246,6 +1255,11 @@ void fonsSetAlign(FONScontext* stash, int align)
 	fons__getState(stash)->align = align;
 }
 
+void fonsSetTone(FONScontext* stash, float tone)
+{
+	fons__getState(stash)->tone = tone < 0.0f ? 0.0f : tone > 1.0f ? 1.0f : tone;
+}
+
 void fonsSetFont(FONScontext* stash, int font)
 {
 	fons__getState(stash)->font = font;
@@ -1282,6 +1296,7 @@ void fonsClearState(FONScontext* stash)
 	state->blur = 0;
 	state->dilate= 0;
 	state->spacing = 0;
+	state->tone = 0;
 	state->align = FONS_ALIGN_LEFT | FONS_ALIGN_BASELINE;
 }
 
@@ -1530,6 +1545,7 @@ int fonsSetFontRasterizer(FONScontext* s, int font, const FONSrasterizer* raster
 	if (rasterizer != NULL) {
 		f->rasterizer = *rasterizer;
 		f->rasterizer.subpixel = fons__maxi(1, fons__mini(8, rasterizer->subpixel));
+		f->rasterizer.tones = fons__maxi(1, fons__mini(16, rasterizer->tones));
 	} else {
 		memset(&f->rasterizer, 0, sizeof(f->rasterizer));
 	}
@@ -1842,7 +1858,7 @@ static float fons__kern(const FONSfont* font, int prevGlyphIndex, int index, flo
 }
 
 static FONSglyph* fons__getGlyph(FONScontext* stash, FONSfont* font, unsigned int codepoint,
-								 short isize, short iblur, short idilate, int phase, int bitmapOption)
+								 short isize, short iblur, short idilate, int phase, int tone, int bitmapOption)
 {
 	int i, g, advance, lsb, x0, y0, x1, y1, gw, gh, gx, gy, x, y;
 	float scale;
@@ -1872,6 +1888,7 @@ static FONSglyph* fons__getGlyph(FONScontext* stash, FONSfont* font, unsigned in
 			&& font->glyphs[i].blur == iblur
 			&& font->glyphs[i].dilate == idilate
 			&& font->glyphs[i].phase == phase
+			&& font->glyphs[i].tone == tone
 		) {
 			glyph = &font->glyphs[i];
 			if (bitmapOption == FONS_GLYPH_BITMAP_OPTIONAL || (glyph->x0 >= 0 && glyph->y0 >= 0)) {
@@ -1949,6 +1966,7 @@ static FONSglyph* fons__getGlyph(FONScontext* stash, FONSfont* font, unsigned in
 		glyph->blur = iblur;
 		glyph->dilate = idilate;
 		glyph->phase = (unsigned char)phase;
+		glyph->tone = (unsigned char)tone;
 		glyph->next = 0;
 
 		// Insert char to hash lookup.
@@ -1987,7 +2005,8 @@ static FONSglyph* fons__getGlyph(FONScontext* stash, FONSfont* font, unsigned in
 	dst = &stash->texData[(glyph->x0+pad) + (glyph->y0+pad) * stash->params.width];
 	if (native) {
 		if (x1 > x0 && y1 > y0)
-			renderFont->rasterizer.render(renderFont->rasterizer.userPtr, g, size, shift, dst, gw-pad*2,gh-pad*2, stash->params.width);
+			renderFont->rasterizer.render(renderFont->rasterizer.userPtr, g, size, shift,
+				font->rasterizer.tones > 1 ? (float)tone / (font->rasterizer.tones - 1) : 0.0f, dst, gw-pad*2,gh-pad*2, stash->params.width);
 	} else {
 		fons__tt_renderGlyphBitmap(&renderFont->font, dst, gw-pad*2,gh-pad*2, stash->params.width, scale, scale, g);
 	}
@@ -2039,12 +2058,14 @@ static FONSglyph* fons__getGlyph(FONScontext* stash, FONSfont* font, unsigned in
 // pixels needs to know where the glyph lands to choose its picture.
 static FONSglyph* fons__getGlyphAt(FONScontext* stash, FONSfont* font, unsigned int codepoint,
 								   short isize, short iblur, short idilate, int bitmapOption,
-								   int prevGlyphIndex, float scale, float spacing, float x)
+								   int prevGlyphIndex, float scale, float spacing, float luminance, float x)
 {
-	int phase = 0;
+	int phase = 0, tone = 0;
 	if (fons__fractional(font))
 		fons__snap(font, x + fons__kern(font, prevGlyphIndex, fons__tt_getGlyphIndex(&font->font, codepoint), scale, spacing), &phase);
-	return fons__getGlyph(stash, font, codepoint, isize, iblur, idilate, phase, bitmapOption);
+	if (font->rasterizer.tones > 1)
+		tone = (int)(luminance * (font->rasterizer.tones - 1) + 0.5f);
+	return fons__getGlyph(stash, font, codepoint, isize, iblur, idilate, phase, tone, bitmapOption);
 }
 
 // Returns the kerning and the spacing added before the glyph
@@ -2210,7 +2231,7 @@ float fonsDrawText(FONScontext* stash,
 	for (; str != end; ++str) {
 		if (fons__decutf8(&utf8state, &codepoint, *(const unsigned char*)str))
 			continue;
-		glyph = fons__getGlyphAt(stash, font, codepoint, isize, iblur, idilate, FONS_GLYPH_BITMAP_REQUIRED, prevGlyphIndex, scale, state->spacing, x);
+		glyph = fons__getGlyphAt(stash, font, codepoint, isize, iblur, idilate, FONS_GLYPH_BITMAP_REQUIRED, prevGlyphIndex, scale, state->spacing, state->tone, x);
 		if (glyph != NULL) {
 			fons__getQuad(stash, font, prevGlyphIndex, glyph, scale, state->spacing, &x, &y, &q);
 			if (q.color) { // this renderer has the alpha atlas only
@@ -2274,6 +2295,7 @@ int fonsTextIterInit(FONScontext* stash, FONStextIter* iter,
 	iter->x = iter->nextx = x;
 	iter->y = iter->nexty = y;
 	iter->spacing = state->spacing;
+	iter->tone = state->tone;
 	iter->str = str;
 	iter->next = str;
 	iter->end = end;
@@ -2303,7 +2325,7 @@ int fonsTextIterNext(FONScontext* stash, FONStextIter* iter, FONSquad* quad)
 		iter->x = iter->nextx;
 		iter->y = iter->nexty;
 		glyph = fons__getGlyphAt(stash, iter->font, iter->codepoint, iter->isize, iter->iblur, iter->idilate, iter->bitmapOption,
-			iter->prevGlyphIndex, iter->scale, iter->spacing, iter->nextx);
+			iter->prevGlyphIndex, iter->scale, iter->spacing, iter->tone, iter->nextx);
 		// If the iterator was initialized with FONS_GLYPH_BITMAP_OPTIONAL, then the UV coordinates of the quad will be invalid.
 		if (glyph != NULL)
 			iter->kern_adjust = fons__getQuad(stash, iter->font, iter->prevGlyphIndex, glyph, iter->scale, iter->spacing, &iter->nextx, &iter->nexty, quad);
@@ -2411,7 +2433,7 @@ float fonsTextBounds(FONScontext* stash,
 	for (; str != end; ++str) {
 		if (fons__decutf8(&utf8state, &codepoint, *(const unsigned char*)str))
 			continue;
-		glyph = fons__getGlyphAt(stash, font, codepoint, isize, iblur, idilate, FONS_GLYPH_BITMAP_OPTIONAL, prevGlyphIndex, scale, state->spacing, x);
+		glyph = fons__getGlyphAt(stash, font, codepoint, isize, iblur, idilate, FONS_GLYPH_BITMAP_OPTIONAL, prevGlyphIndex, scale, state->spacing, state->tone, x);
 		if (glyph != NULL) {
 			fons__getQuad(stash, font, prevGlyphIndex, glyph, scale, state->spacing, &x, &y, &q);
 			if (q.x0 < minx) minx = q.x0;
