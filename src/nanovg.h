@@ -603,6 +603,10 @@ int nvgSetFontVariation(NVGcontext* ctx, int font, const char* tag, float value)
 // `from` added to `to`: what a second face of the same bytes needs.
 const unsigned char* nvgGetFontData(NVGcontext* ctx, int font, int* size, int* faceIndex);
 int nvgCopyFallbackFonts(NVGcontext* ctx, int from, int to);
+// The fallback of `font` at `index`, in the order they are looked up; -1 past the last.
+int nvgGetFallbackFont(NVGcontext* ctx, int font, int index);
+// Returns 1 if `font` itself, its fallbacks aside, has a glyph for `codepoint`.
+int nvgFontHasGlyph(NVGcontext* ctx, int font, unsigned int codepoint);
 
 // Another rasterizer for one font, such as the system's (DirectWrite, CoreText, FreeType with the
 // user's settings): the same as FONSrasterizer (fontstash.h), where each member is described.
@@ -693,6 +697,9 @@ void nvgTextMetrics(NVGcontext* ctx, float* ascender, float* descender, float* l
 // Breaks the specified text into lines. If end is specified only the sub-string will be used.
 // The text is split at word boundaries or when new-line characters are encountered.
 // Words longer than the max width are slit at nearest character (i.e. no hyphenation).
+// Chinese, Japanese and Korean are split between any two characters; a row does not begin with a
+// closing mark nor end with an opening one, unless there is nowhere else to split it.
+// The spaces a row was split at are in it but not in its width.
 int nvgTextBreakLines(NVGcontext* ctx, const char* string, const char* end, float breakRowWidth, NVGtextRow* rows, int maxRows);
 
 void nvgFontQuality(NVGcontext* ctx, float quality);

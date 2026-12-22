@@ -100,6 +100,13 @@ int main(int argc, char** argv)
 	d = nvgCreateFont(vg, "shades", ttf);
 	if (d < 0 || own < 0 || a < 0 || b < 0 || c < 0) { fprintf(stderr, "font not found: %s\n", ttf); return 2; }
 
+	// The fallbacks of a font, and what a font has by itself
+	CHECK(nvgGetFallbackFont(vg, own, 0) == -1 && nvgGetFallbackFont(vg, 99, 0) == -1);
+	CHECK(nvgAddFallbackFontId(vg, own, b) && nvgAddFallbackFontId(vg, own, c));
+	CHECK(nvgGetFallbackFont(vg, own, 0) == b && nvgGetFallbackFont(vg, own, 1) == c && nvgGetFallbackFont(vg, own, 2) == -1);
+	nvgResetFallbackFontsId(vg, own);
+	CHECK(nvgFontHasGlyph(vg, own, 'n') == 1 && nvgFontHasGlyph(vg, own, 0xFFFE) == 0 && nvgFontHasGlyph(vg, 99, 'n') == 0);
+
 	r.measure = box_measure; r.render = box_render; r.destroy = box_destroy;
 	CHECK(nvgSetFontRasterizer(vg, 99, &r) == 0);
 	r.render = NULL;

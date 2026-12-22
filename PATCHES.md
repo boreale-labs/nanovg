@@ -117,3 +117,19 @@ OpenType variation axis (`wght`, `opsz`) of a loaded face through FreeType's
 a font was made from and copy its fallbacks to a second face of the same bytes. Aurore loads one face per
 weight from the same bytes and sets `wght` before the first glyph is drawn. To send upstream with the
 other fontstash changes.
+
+## `src/nanovg.c`: where a line is cut, and its width
+
+Not an upstream change. In `nvgTextBreakLines()`, the width of a row cut before its last
+word is the width up to that word's end: upstream counts the character that follows the
+cut too (and this fork counted the space), which drew centred and right-aligned rows a
+few pixels to the left. A space no longer cuts a row by itself, so the marks after it are
+known: a row does not begin with a closing mark (`.`, `。`, `)`, `?` even after a space)
+nor end with an opening one, after the classes CL, CP, EX, IS, SY, QU and OP of Unicode's
+UAX #14. `ci/line_break_test.c` checks both.
+
+## `src/fontstash.h`, `src/nanovg.*`: what a font has by itself
+
+Not an upstream change. `nvgGetFallbackFont()` reads the fallbacks of a font, in order, and
+`nvgFontHasGlyph()` says whether a font has a character without them: enough for a caller to
+give a bold face bold fallbacks, and to know which font draws a character.

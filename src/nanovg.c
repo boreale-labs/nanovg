@@ -2722,6 +2722,16 @@ int nvgCopyFallbackFonts(NVGcontext* ctx, int from, int to)
 	return fonsCopyFallbacks(ctx->fs, from, to);
 }
 
+int nvgGetFallbackFont(NVGcontext* ctx, int font, int index)
+{
+	return fonsGetFallback(ctx->fs, font, index);
+}
+
+int nvgFontHasGlyph(NVGcontext* ctx, int font, unsigned int codepoint)
+{
+	return fonsHasGlyph(ctx->fs, font, codepoint);
+}
+
 int nvgSetFontRasterizer(NVGcontext* ctx, int font, const NVGfontRasterizer* rasterizer)
 {
 	FONSrasterizer r;
@@ -3250,6 +3260,54 @@ enum NVGcodepointType {
     NVG_SPACE,
 };
 
+enum NVGglue {
+	NVG_GLUE_NONE,
+	NVG_GLUE_NEXT,	// to the character next to it
+	NVG_GLUE_SPACES,	// and across the spaces between them
+};
+
+// How a closing mark holds to what is before it: a line does not begin with one.
+// The marks French sets off by a space hold across it; a full stop does not (".txt").
+static int nvg__glueBefore(unsigned int c)
+{
+	switch (c) {
+		case '!': case '?': case ':': case ';': case ')': case ']': case '}': case '%':
+		case 0x00BB: case 0x203A:												// » ›
+		case 0x3001: case 0x3002:												// ideographic comma and full stop
+		case 0x3009: case 0x300B: case 0x300D: case 0x300F: case 0x3011:		// CJK brackets
+		case 0x3015: case 0x3017: case 0x3019: case 0x301B: case 0x301E: case 0x301F:
+		case 0xFF01: case 0xFF05: case 0xFF09: case 0xFF0C: case 0xFF0E:		// full width ! % ) , .
+		case 0xFF1A: case 0xFF1B: case 0xFF1F: case 0xFF3D: case 0xFF5D: case 0xFF60: // : ; ? ] } and white bracket
+		case 0xFF61: case 0xFF63: case 0xFF64:									// half width full stop, bracket, comma
+			return NVG_GLUE_SPACES;
+		case '.': case ',': case '/': case '"': case '\'':
+		case 0x2018: case 0x2019: case 0x201C: case 0x201D:						// curly quotes: some languages close with the ones others open with
+		case 0x2025: case 0x2026: case 0x2030:									// two and three dot leaders, per mille
+		case 0x30FB: case 0xFF65:												// katakana middle dots
+			return NVG_GLUE_NEXT;
+		default:
+			return NVG_GLUE_NONE;
+	}
+}
+
+// How an opening mark holds to what is after it: a line does not end with one.
+static int nvg__glueAfter(unsigned int c)
+{
+	switch (c) {
+		case '(': case '[': case '{':
+		case 0x00AB: case 0x2039:												// « ‹
+		case 0x3008: case 0x300A: case 0x300C: case 0x300E: case 0x3010:		// CJK brackets
+		case 0x3014: case 0x3016: case 0x3018: case 0x301A: case 0x301D:
+		case 0xFF08: case 0xFF3B: case 0xFF5B: case 0xFF5F: case 0xFF62:		// full and half width brackets
+			return NVG_GLUE_SPACES;
+		case '"': case '\'':
+		case 0x2018: case 0x201A: case 0x201C: case 0x201E:						// curly quotes
+			return NVG_GLUE_NEXT;
+		default:
+			return NVG_GLUE_NONE;
+	}
+}
+
 int nvgTextBreakLines(NVGcontext* ctx, const char* string, const char* end, float breakRowWidth, NVGtextRow* rows, int maxRows)
 {
 	NVGstate* state = nvg__getState(ctx);
@@ -3262,8 +3320,10 @@ int nvgTextBreakLines(NVGcontext* ctx, const char* string, const char* end, floa
 	float rowWidth = 0;
 	float rowMinX = 0;
 	float rowMaxX = 0;
-	int wordSize = 0;
-	int lastWordSize = 0;
+	float textWidth = 0;	// the row up to its last character that is not white space
+	float textMaxX = 0;
+	int glue = NVG_GLUE_NONE;	// of an opening mark, to what follows
+	int lastWordSize = 0;	// characters of the row before the word
 	int rowSize = 0;
 	const char* rowStart = NULL;
 	const char* rowEnd = NULL;
@@ -3336,13 +3396,13 @@ int nvgTextBreakLines(NVGcontext* ctx, const char* string, const char* end, floa
 			// Always handle new lines.
 			rows[nrows].start = rowStart != NULL ? rowStart : iter.str;
 			rows[nrows].end = rowEnd != NULL ? rowEnd : iter.str;
-			rows[nrows].width = rowWidth * invscale;
+			// Spaces past the edge are not part of what is aligned
+			rows[nrows].width = (rowWidth > breakRowWidth ? textWidth : rowWidth) * invscale;
 			rows[nrows].minx = rowMinX * invscale;
-			rows[nrows].maxx = rowMaxX * invscale;
+			rows[nrows].maxx = (rowWidth > breakRowWidth ? textMaxX : rowMaxX) * invscale;
 			rows[nrows].next = iter.next;
 			rows[nrows].size = rowSize+1;
 			lastWordSize = 0;
-			wordSize = 0;
 			rowSize = 0;
 			nrows++;
 			if (nrows >= maxRows)
@@ -3354,8 +3414,8 @@ int nvgTextBreakLines(NVGcontext* ctx, const char* string, const char* end, floa
 			// Indicate to skip the white space at the beginning of the row.
 			rowStart = NULL;
 			rowEnd = NULL;
-			rowWidth = 0;
-			rowMinX = rowMaxX = 0;
+			rowWidth = textWidth = 0;
+			rowMinX = rowMaxX = textMaxX = 0;
 		} else {
 			if (rowStart == NULL) {
 				// Skip white space until the beginning of the line
@@ -3375,52 +3435,57 @@ int nvgTextBreakLines(NVGcontext* ctx, const char* string, const char* end, floa
 					breakWidth = 0.0;
 					breakMaxX = 0.0;
 				}
-				wordSize = 0;
+				textWidth = textMaxX = 0;
 				lastWordSize = 0;
 				rowSize = 0;
 			} else {
 				float nextWidth = iter.nextx - rowStartX;
-				wordSize++;
 
-				// track last non-white space character
-				if (type == NVG_CHAR || type == NVG_CJK_CHAR || type == NVG_SPACE) {
+				if (type == NVG_CONTROL) {
+					// track last end of a word
+					if (ptype != NVG_CONTROL) {
+						breakEnd = iter.str;
+						breakWidth = textWidth;
+						breakMaxX = textMaxX;
+					}
+				} else {
+					// A line may break before a character after a space, and on both sides of a CJK
+					// one, unless a mark holds the two together. The space itself is no place to
+					// break: what comes after it tells, and it stays at the end of its line.
+					if (type != NVG_SPACE && (type == NVG_CJK_CHAR || ptype == NVG_CJK_CHAR || ptype == NVG_SPACE)
+						&& glue == NVG_GLUE_NONE && nvg__glueBefore(iter.codepoint) < (ptype == NVG_SPACE ? NVG_GLUE_SPACES : NVG_GLUE_NEXT)) {
+						breakEnd = iter.str;
+						breakWidth = textWidth;
+						breakMaxX = textMaxX;
+						wordStart = iter.str;
+						wordStartX = iter.x;
+						wordMinX = q.x0;
+						lastWordSize = rowSize;
+					} else if (ptype == NVG_CONTROL) {
+						// track last beginning of a word
+						wordStart = iter.str;
+						wordStartX = iter.x;
+						wordMinX = q.x0;
+						lastWordSize = rowSize;
+					}
 					rowEnd = iter.next;
 					rowWidth = iter.nextx - rowStartX;
 					rowMaxX = q.x1 - rowStartX;
 				}
-				// track last end of a word
-				if (((ptype == NVG_CHAR || ptype == NVG_CJK_CHAR || ptype == NVG_SPACE) && type == NVG_CONTROL) ||
-                    ((ptype == NVG_CJK_CHAR || ptype == NVG_SPACE) && type == NVG_CHAR) ||
-                    type == NVG_CJK_CHAR || type == NVG_SPACE) {
-					breakEnd = iter.str;
-					breakWidth = rowWidth;
-					breakMaxX = rowMaxX;
-				}
-				// track last beginning of a word
-				if (((type == NVG_CHAR || type == NVG_CJK_CHAR || type == NVG_SPACE) && ptype == NVG_CONTROL) ||
-                    ((ptype == NVG_CJK_CHAR || ptype == NVG_SPACE) && type == NVG_CHAR) ||
-                    type == NVG_CJK_CHAR || type == NVG_SPACE) {
-					// After a space, the word begins with the next character: a
-					// line broken there does not start with the space.
-					wordStart = type == NVG_SPACE ? iter.next : iter.str;
-					wordStartX = type == NVG_SPACE ? iter.nextx : iter.x;
-					wordMinX = type == NVG_SPACE ? iter.nextx : q.x0;
-                    lastWordSize += wordSize;
-                    wordSize = 0;
-				}
 
 				// Break to new line when a character is beyond break width.
-				if ((type == NVG_CHAR || type == NVG_CJK_CHAR || type == NVG_SPACE) && nextWidth > breakRowWidth) {
+				if ((type == NVG_CHAR || type == NVG_CJK_CHAR) && nextWidth > breakRowWidth) {
 					// The run length is too long, need to break to new line.
 					if (breakEnd == rowStart) {
 						// The current word is longer than the row length, just break it from here.
 						rows[nrows].start = rowStart;
 						rows[nrows].end = iter.str;
-						rows[nrows].width = rowWidth * invscale;
+						rows[nrows].width = textWidth * invscale;
 						rows[nrows].minx = rowMinX * invscale;
-						rows[nrows].maxx = rowMaxX * invscale;
+						rows[nrows].maxx = textMaxX * invscale;
 						rows[nrows].next = iter.str;
 						rows[nrows].size = rowSize;
+						lastWordSize = 0;
 						rowSize = 0;
 						nrows++;
 						if (nrows >= maxRows)
@@ -3445,7 +3510,6 @@ int nvgTextBreakLines(NVGcontext* ctx, const char* string, const char* end, floa
 						rows[nrows].size = lastWordSize;
 						rowSize -= lastWordSize;
 						lastWordSize = 0;
-						wordSize = rowSize;
 						nrows++;
 						if (nrows >= maxRows)
 							return nrows;
@@ -3465,6 +3529,14 @@ int nvgTextBreakLines(NVGcontext* ctx, const char* string, const char* end, floa
 			}
 		}
 
+		if (type == NVG_CHAR || type == NVG_CJK_CHAR) {
+			textWidth = rowWidth;
+			textMaxX = rowMaxX;
+			glue = nvg__glueAfter(iter.codepoint);
+		} else if (type != NVG_SPACE || glue != NVG_GLUE_SPACES) {
+			glue = NVG_GLUE_NONE;
+		}
+
 		pcodepoint = iter.codepoint;
 		ptype = type;
 		rowSize++;
@@ -3474,9 +3546,9 @@ int nvgTextBreakLines(NVGcontext* ctx, const char* string, const char* end, floa
 	if (rowStart != NULL) {
 		rows[nrows].start = rowStart;
 		rows[nrows].end = rowEnd;
-		rows[nrows].width = rowWidth * invscale;
+		rows[nrows].width = (rowWidth > breakRowWidth ? textWidth : rowWidth) * invscale;
 		rows[nrows].minx = rowMinX * invscale;
-		rows[nrows].maxx = rowMaxX * invscale;
+		rows[nrows].maxx = (rowWidth > breakRowWidth ? textMaxX : rowMaxX) * invscale;
 		rows[nrows].next = end;
 		rows[nrows].size = rowSize;
 		nrows++;
