@@ -612,6 +612,7 @@ struct NVGfontRasterizer {
 	int tones;
 	int (*measure)(void* uptr, int glyph, float size, float shift, int* x0, int* y0, int* x1, int* y1, float* advance);
 	int (*render)(void* uptr, int glyph, float size, float shift, float tone, unsigned char* output, int width, int height, int stride);
+	float (*kern)(void* uptr, int left, int right, float size);
 	void (*destroy)(void* uptr);
 };
 typedef struct NVGfontRasterizer NVGfontRasterizer;

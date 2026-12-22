@@ -55,6 +55,13 @@ static int box_render(void* u, int glyph, float size, float shift, float tone, u
 	for (y = 0; y < h; y++) for (x = 0; x < w; x++) out[y * stride + x] = (unsigned char)(100 + 100 * shift);
 	return 1;
 }
+// Two pixels and a half less between two glyphs, nothing beside a character the font does not have
+static float box_kern(void* u, int left, int right, float size)
+{
+	(void)u;
+	CHECK(size == 20.0f);
+	return left == 0 || right == 0 ? 0.0f : -2.5f;
+}
 static void box_destroy(void* u) { ((Boxes*)u)->destroyed++; }
 
 static float draw(NVGcontext* vg, int font, float x, const char* text)
@@ -74,12 +81,12 @@ static int texel(int i) { return atlas[(int)(quads[i][3] * ATLAS + 1.5f) * ATLAS
 int main(int argc, char** argv)
 {
 	NVGparams p; NVGcontext* vg; NVGfontRasterizer r;
-	Boxes whole, quarter, shades, refused;
+	Boxes whole, quarter, kerned, shades, refused;
 	const char* ttf = argc > 1 ? argv[1] : "example/Roboto-Regular.ttf";
 	int own, a, b, c, d, i, n;
 	float before, after;
 	memset(&p, 0, sizeof p); memset(&r, 0, sizeof r);
-	memset(&whole, 0, sizeof whole); memset(&quarter, 0, sizeof quarter); memset(&shades, 0, sizeof shades); memset(&refused, 0, sizeof refused);
+	memset(&whole, 0, sizeof whole); memset(&quarter, 0, sizeof quarter); memset(&kerned, 0, sizeof kerned); memset(&shades, 0, sizeof shades); memset(&refused, 0, sizeof refused);
 	p.renderCreate = b_create; p.renderCreateTexture = b_ctex; p.renderDeleteTexture = b_dtex;
 	p.renderUpdateTexture = b_utex; p.renderGetTextureSize = b_gtex; p.renderViewport = b_vp;
 	p.renderCancel = b_none; p.renderFlush = b_none; p.renderFill = b_fill; p.renderStroke = b_stroke;
@@ -125,6 +132,19 @@ int main(int argc, char** argv)
 		CHECK(texel(i) == 100 + 25 * (q % 4));
 	}
 
+	// Its own kerning, kept as it is between pixels
+	CHECK(nvgSetFontRasterizer(vg, a, NULL) == 1 && whole.destroyed == 1);
+	kerned.advance = 6.3f; r.userPtr = &kerned; r.kern = box_kern;
+	CHECK(nvgSetFontRasterizer(vg, a, &r) == 1);
+	after = draw(vg, a, 10, "nnn\xef\xbf\xbe" "n");
+	CHECK(fabsf(after - (10 + 5 * 6.3f - 2 * 2.5f)) < 0.001f);
+	CHECK(nquads >= 3 && quads[1][0] == 13 && quads[2][0] == 17);
+	// and rounded on whole pixels, 6 - 3 or 6 - 2 here
+	r.subpixel = 1;
+	CHECK(nvgSetFontRasterizer(vg, a, &r) == 1);
+	CHECK(draw(vg, a, 10, "nnn") == 10 + 3 * 6 - 2 * 2);
+	r.kern = NULL;
+
 	// Shades: one picture for each, none more when the font has a single one
 	CHECK(quarter.tone == 0.0f);
 	shades.advance = 6; r.userPtr = &shades; r.subpixel = 1; r.tones = 3;
@@ -152,10 +172,10 @@ int main(int argc, char** argv)
 
 	// Given up, then the context's end: each is destroyed once
 	CHECK(nvgSetFontRasterizer(vg, a, NULL) == 1);
-	CHECK(whole.destroyed == 1);
+	CHECK(kerned.destroyed == 2);
 	CHECK(draw(vg, a, 10, "nnnn") == draw(vg, own, 10, "nnnn"));
 	nvgDeleteInternal(vg);
-	CHECK(whole.destroyed == 1 && quarter.destroyed == 1 && shades.destroyed == 1 && refused.destroyed == 1);
+	CHECK(whole.destroyed == 1 && quarter.destroyed == 1 && kerned.destroyed == 2 && shades.destroyed == 1 && refused.destroyed == 1);
 	if (fails == 0) printf("rasterizer: OK\n");
 	return fails != 0;
 }
