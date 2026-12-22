@@ -238,3 +238,18 @@ jobs:
             cmake -S /src/ci -B /tmp/build -DNANOVG_BACKEND=gxm \
               -DCMAKE_TOOLCHAIN_FILE=$VITASDK/share/vita.toolchain.cmake &&
             cmake --build /tmp/build'
+
+  # The one check to require on aurore: it fails unless every job above passed. A new job
+  # goes into its `needs`. deko3d-switch2 is left out: it is not required (see its comment).
+  ci-ok:
+    if: always()
+    needs: [ core, gl, gl-blur, shaders, sdlgpu, ps4, deko3d, citro3d, gxm ]
+    runs-on: ubuntu-slim
+    timeout-minutes: 5
+    steps:
+      - name: Every job passed
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+        run: |
+          jq -r 'to_entries[] | "\(.key): \(.value.result)"' <<<"$NEEDS"
+          jq -e 'length > 0 and all(.[]; .result == "success")' <<<"$NEEDS"
