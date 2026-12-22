@@ -80,3 +80,13 @@ font instead of from the start of the GPOS table (`info->gpos + lookupListOffset
 `stbtt__GetGlyphGPOSInfoAdvance` and `stbtt_KernTableCheck`. Text drawn through this copy
 had no kerning. Checked against stb 1.28's own copy on Aurore's three fonts: same advances
 for every pair.
+
+## `src/fontstash.h`, `src/nanovg.h`, `src/nanovg.c`: variable font axes (2026-12-21)
+
+`fonsFontAxis` / `fonsSetFontVariation` and `nvgFontAxis` / `nvgSetFontVariation` read and set an
+OpenType variation axis (`wght`, `opsz`) of a loaded face through FreeType's
+`FT_Set_Var_Design_Coordinates`; without `FONS_USE_FREETYPE` they return 0 and change nothing.
+`fonsGetFontData` / `nvgGetFontData` and `fonsCopyFallbacks` / `nvgCopyFallbackFonts` give back the bytes
+a font was made from and copy its fallbacks to a second face of the same bytes. Aurore loads one face per
+weight from the same bytes and sets `wght` before the first glyph is drawn. To send upstream with the
+other fontstash changes.
