@@ -21,7 +21,7 @@ set(CMAKE_CXX_EXTENSIONS ON)
 set(CMAKE_C_STANDARD 99)
 
 add_library(nvg_check OBJECT)
-target_include_directories(nvg_check PRIVATE "${root}/src")
+target_include_directories(nvg_check PRIVATE "${root}/src" "${root}/extern/stb")
 target_compile_options(nvg_check PRIVATE -Wall)
 
 # The devkitPro toolchain files put their libraries on the search path, not always

@@ -1,0 +1,4 @@
+[submodule "extern/stb"]
+	path = extern/stb
+	url = https://github.com/boreale-labs/stb
+	branch = aurore

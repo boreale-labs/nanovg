@@ -1,7 +1,7 @@
 // Host test of the merging of triangle calls (N5): a recording backend, no GPU.
 // Text is drawn in runs of equal paint with fills in between; the merged stream must
 // hold the same vertices in the same order, in fewer calls.
-//   cc -std=c99 -Wall -Isrc ci/batch_test.c src/nanovg.c -lm -o /tmp/batch_test
+//   cc -std=c99 -Wall -Isrc -Iextern/stb ci/batch_test.c src/nanovg.c -lm -o /tmp/batch_test
 //   /tmp/batch_test example/Roboto-Regular.ttf
 #include <stdio.h>
 #include <stdlib.h>

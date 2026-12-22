@@ -31,45 +31,47 @@ jobs:
         cc: [ gcc, clang ]
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          submodules: true   # extern/stb
       - name: Compile nanovg.c (C99)
-        run: ${{ matrix.cc }} -std=c99 -Wall -Isrc -c src/nanovg.c -o /dev/null
+        run: ${{ matrix.cc }} -std=c99 -Wall -Isrc -Iextern/stb -c src/nanovg.c -o /dev/null
       - name: Compile nanovg.c (as C++)
-        run: ${{ matrix.cc }} -x c++ -std=c++17 -Wall -Isrc -c src/nanovg.c -o /dev/null
+        run: ${{ matrix.cc }} -x c++ -std=c++17 -Wall -Isrc -Iextern/stb -c src/nanovg.c -o /dev/null
       - name: Merging of triangle calls (recording backend)
         run: |
-          ${{ matrix.cc }} -std=c99 -Wall -Isrc ci/batch_test.c src/nanovg.c -lm -o batch_test
+          ${{ matrix.cc }} -std=c99 -Wall -Isrc -Iextern/stb ci/batch_test.c src/nanovg.c -lm -o batch_test
           ./batch_test example/Roboto-Regular.ttf
       - name: Texture creation refused by the backend (recording backend)
         run: |
-          ${{ matrix.cc }} -std=c99 -Wall -Isrc ci/texture_fail_test.c src/nanovg.c -lm -o texture_fail_test
+          ${{ matrix.cc }} -std=c99 -Wall -Isrc -Iextern/stb ci/texture_fail_test.c src/nanovg.c -lm -o texture_fail_test
           ./texture_fail_test example/Roboto-Regular.ttf
       - name: A font drawn by another rasterizer (recording backend)
         run: |
-          ${{ matrix.cc }} -std=c99 -Wall -Isrc ci/rasterizer_test.c src/nanovg.c -lm -o rasterizer_test
+          ${{ matrix.cc }} -std=c99 -Wall -Isrc -Iextern/stb ci/rasterizer_test.c src/nanovg.c -lm -o rasterizer_test
           ./rasterizer_test example/Roboto-Regular.ttf
       - name: Where lines are cut, and how wide they are (recording backend)
         run: |
-          ${{ matrix.cc }} -std=c99 -Wall -Isrc ci/line_break_test.c src/nanovg.c -lm -o line_break_test
+          ${{ matrix.cc }} -std=c99 -Wall -Isrc -Iextern/stb ci/line_break_test.c src/nanovg.c -lm -o line_break_test
           ./line_break_test example/Roboto-Regular.ttf
       - name: Where a text is on its line, whatever the font's metrics (recording backend)
         run: |
-          ${{ matrix.cc }} -std=c99 -Wall -Isrc ci/vertical_metrics_test.c src/nanovg.c -lm -o vertical_metrics_test
+          ${{ matrix.cc }} -std=c99 -Wall -Isrc -Iextern/stb ci/vertical_metrics_test.c src/nanovg.c -lm -o vertical_metrics_test
           ./vertical_metrics_test example/Roboto-Regular.ttf
       - name: Backends registered with the merging
         run: ./ci/batch_backends_check.sh
       - name: Compile fontstash (in memory and streaming, C99)
         run: |
-          ${{ matrix.cc }} -std=c99 -Wall -Isrc -c ci/fontstash_compile.c -o /dev/null
-          ${{ matrix.cc }} -std=c99 -Wall -DSTREAM -Isrc -c ci/fontstash_compile.c -o /dev/null
+          ${{ matrix.cc }} -std=c99 -Wall -Isrc -Iextern/stb -c ci/fontstash_compile.c -o /dev/null
+          ${{ matrix.cc }} -std=c99 -Wall -DSTREAM -Isrc -Iextern/stb -c ci/fontstash_compile.c -o /dev/null
       - name: Include stb_truetype.h without its implementation (C99 and C++23)
         run: |
           printf '#include "stb_truetype.h"\nstbtt_fontinfo f;\n' > /tmp/stbtt_header_only.c
-          ${{ matrix.cc }} -x c -std=c99 -Wall -Isrc -c /tmp/stbtt_header_only.c -o /dev/null
-          ${{ matrix.cc }} -x c++ -std=c++23 -Wall -Isrc -c /tmp/stbtt_header_only.c -o /dev/null
+          ${{ matrix.cc }} -x c -std=c99 -Wall -Isrc -Iextern/stb -c /tmp/stbtt_header_only.c -o /dev/null
+          ${{ matrix.cc }} -x c++ -std=c++23 -Wall -Isrc -Iextern/stb -c /tmp/stbtt_header_only.c -o /dev/null
       - name: Compile fontstash (in memory and streaming, C++23)
         run: |
-          ${{ matrix.cc }} -x c++ -std=c++23 -Wall -Isrc -c ci/fontstash_compile.c -o /dev/null
-          ${{ matrix.cc }} -x c++ -std=c++23 -Wall -DSTREAM -Isrc -c ci/fontstash_compile.c -o /dev/null
+          ${{ matrix.cc }} -x c++ -std=c++23 -Wall -Isrc -Iextern/stb -c ci/fontstash_compile.c -o /dev/null
+          ${{ matrix.cc }} -x c++ -std=c++23 -Wall -DSTREAM -Isrc -Iextern/stb -c ci/fontstash_compile.c -o /dev/null
 
   gl:
     name: GL backend (${{ matrix.cc }}, ${{ matrix.api }})
@@ -82,13 +84,15 @@ jobs:
         api: [ CHECK_GL2, CHECK_GL3 ]
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          submodules: true   # extern/stb
       - name: Install the GL headers
         run: sudo apt-get install -y --no-install-recommends libgl-dev
       - name: Compile the GL backend
-        run: ${{ matrix.cc }} -std=c99 -Wall -D${{ matrix.api }} -Isrc -Ibackends/gl -c ci/gl_compile.c -o /dev/null
+        run: ${{ matrix.cc }} -std=c99 -Wall -D${{ matrix.api }} -Isrc -Iextern/stb -Ibackends/gl -c ci/gl_compile.c -o /dev/null
       - name: Compile the GL3 backend with two-level mips (PS5)
         if: matrix.api == 'CHECK_GL3'
-        run: ${{ matrix.cc }} -std=c99 -Wall -DNVG_PS5 -Isrc -Ibackends/gl -c ci/gl_compile.c -o /dev/null
+        run: ${{ matrix.cc }} -std=c99 -Wall -DNVG_PS5 -Isrc -Iextern/stb -Ibackends/gl -c ci/gl_compile.c -o /dev/null
 
   gl-blur:
     name: Backdrop blur (${{ matrix.api }}, software rendering)
@@ -103,13 +107,15 @@ jobs:
           - { api: GLES3, libs: -lGLESv2 }
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          submodules: true   # extern/stb
       - name: Install EGL, OpenGL and Mesa's software renderer
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y -qq --no-install-recommends libgl-dev libgles-dev libegl-dev libegl-mesa0 libgl1-mesa-dri
       - name: Compare the blur with a computed Gaussian
         run: |
-          gcc -std=c99 -O2 -Wall -DCHECK_${{ matrix.api }} -Isrc -Ibackends/gl ci/gl_blur_test.c src/nanovg.c -lEGL ${{ matrix.libs }} -lm -o gl_blur_test
+          gcc -std=c99 -O2 -Wall -DCHECK_${{ matrix.api }} -Isrc -Iextern/stb -Ibackends/gl ci/gl_blur_test.c src/nanovg.c -lEGL ${{ matrix.libs }} -lm -o gl_blur_test
           ./gl_blur_test
 
   shaders:
@@ -132,6 +138,8 @@ jobs:
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          submodules: true   # extern/stb
       - name: Install SDL3's headers
         run: sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends cmake libsdl3-dev
       - name: Compile the SDL_GPU backend (C++23)
@@ -145,6 +153,8 @@ jobs:
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          submodules: true   # extern/stb
       - name: Compile nanovg_ps4.c (C99, then C++23)
         run: |
           gcc -std=c99 -Wall -Ibackends/ps4 -c backends/ps4/nanovg_ps4.c -o /dev/null
@@ -159,6 +169,8 @@ jobs:
       image: devkitpro/devkita64:20260219@sha256:1fc388c3a0d34bd2045a6dadcb1020e069d5f876a187fd705de14b4440c00282
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          submodules: true   # extern/stb
       - name: Compile the deko3d backend (C++23)
         run: |
           cmake -S ci -B build -DNANOVG_BACKEND=deko3d \
@@ -182,6 +194,8 @@ jobs:
       DRAKO3D_COMMIT: 7ee3311e7ae37d00ce0a40429d74455b90400a3a
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          submodules: true   # extern/stb
       - name: Install ounce-devkit (libounce)
         # install.sh checks the repository's signing key. devkitPro's server
         # sometimes answers 403 to CI runners: retry
@@ -224,6 +238,8 @@ jobs:
       image: devkitpro/devkitarm:20260610@sha256:15b79ce75822c289538d8153da5fa7aafe5e6adc32ad8a575a197beca0f0761b
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          submodules: true   # extern/stb
       - name: Assemble the shader and compile the citro3d backend (C++23)
         run: |
           cmake -S ci -B build -DNANOVG_BACKEND=citro3d \
@@ -236,6 +252,8 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          submodules: true   # extern/stb
       - name: Compile the GXM backend (C++23)
         run: |
           docker run --rm -v "$(pwd):/src" vitasdk/vitasdk@sha256:61c173463b3d10d71464b6fc591f1fe1018736bf2e321e6852db06612eb05b07 sh -c '
