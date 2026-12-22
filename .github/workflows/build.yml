@@ -51,6 +51,10 @@ jobs:
         run: |
           ${{ matrix.cc }} -std=c99 -Wall -Isrc ci/line_break_test.c src/nanovg.c -lm -o line_break_test
           ./line_break_test example/Roboto-Regular.ttf
+      - name: Where a text is on its line, whatever the font's metrics (recording backend)
+        run: |
+          ${{ matrix.cc }} -std=c99 -Wall -Isrc ci/vertical_metrics_test.c src/nanovg.c -lm -o vertical_metrics_test
+          ./vertical_metrics_test example/Roboto-Regular.ttf
       - name: Backends registered with the merging
         run: ./ci/batch_backends_check.sh
       - name: Compile fontstash (in memory and streaming, C99)
