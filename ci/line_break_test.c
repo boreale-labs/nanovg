@@ -1,7 +1,7 @@
 // Host test: where nvgTextBreakLines() cuts a text and how wide it says each line is: the
 // width of what is read, so that nvgTextBox() centres it; and no line begins with a closing
 // mark or ends with an opening one.
-//   cc -std=c99 -Wall -Isrc ci/line_break_test.c src/nanovg.c -lm -o /tmp/line_break_test
+//   cc -std=c99 -Wall -Isrc -Iextern/stb ci/line_break_test.c src/nanovg.c -lm -o /tmp/line_break_test
 //   /tmp/line_break_test example/Roboto-Regular.ttf
 #include <math.h>
 #include <stdio.h>

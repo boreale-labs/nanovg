@@ -49,12 +49,14 @@ The upstream README, which documents the API, is kept in
 
 | Folder | Content |
 |---|---|
-| [`src/`](src/) | The core: `nanovg.c`/`nanovg.h`, `fontstash.h` and the stb headers (one `stb_truetype.h`, with its streaming option) |
+| [`src/`](src/) | The core: `nanovg.c`/`nanovg.h` and `fontstash.h` |
+| [`extern/stb/`](extern/) | Submodule: the [boreale-labs/stb](https://github.com/boreale-labs/stb) fork, for `stb_image.h` and `stb_truetype.h` |
 | [`backends/`](backends/) | One folder per renderer: `gl`, `deko3d` (Switch), `gxm` (Vita), `citro3d` (3DS), `ps4`, `sdlgpu` (SDL_GPU: Vulkan, Metal, Direct3D 12) |
 | [`shaders/`](shaders/) | The shader sources of the backends, and the prebuilt deko3d binaries with the hash of their GLSL |
 | [`example/`](example/) | The upstream examples (GL) |
 
-A backend header is used with `src/` on the include path, plus its own folder.
+A backend header is used with `src/` and `extern/stb/` on the include path, plus its own
+folder. Clone with `--recurse-submodules`, or run `git submodule update --init`.
 
 ## 🤝 Contributing
 

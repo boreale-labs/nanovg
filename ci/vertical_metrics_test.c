@@ -1,6 +1,6 @@
 // Host test: where a text aligned to the top, the middle or the bottom is drawn. A line is
 // 1 em tall, and the middle of the font's ascent and descent is on its middle, both in em.
-//   cc -std=c99 -Wall -Isrc ci/vertical_metrics_test.c src/nanovg.c -lm -o /tmp/vertical_metrics_test
+//   cc -std=c99 -Wall -Isrc -Iextern/stb ci/vertical_metrics_test.c src/nanovg.c -lm -o /tmp/vertical_metrics_test
 //   /tmp/vertical_metrics_test example/Roboto-Regular.ttf
 #include <math.h>
 #include <stdio.h>

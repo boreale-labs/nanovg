@@ -1,7 +1,7 @@
 // Host test: a texture the backend cannot create (out of memory) must not take the
 // program down. The font atlas keeps working, drops what does not fit, and grows again
 // once the backend has memory back.
-//   cc -std=c99 -Wall -Isrc ci/texture_fail_test.c src/nanovg.c -lm -o /tmp/texture_fail_test
+//   cc -std=c99 -Wall -Isrc -Iextern/stb ci/texture_fail_test.c src/nanovg.c -lm -o /tmp/texture_fail_test
 //   /tmp/texture_fail_test example/Roboto-Regular.ttf
 #include <stdio.h>
 #include <stdlib.h>

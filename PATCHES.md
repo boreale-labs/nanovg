@@ -3,46 +3,11 @@
 Local changes to code that is not ours. Re-apply them when the file is updated
 from upstream.
 
-## `example/stb_image_write.h` (stb, public domain / MIT)
+## stb: `extern/stb`
 
-Changes made to clear CodeQL alerts (`cpp/world-writable-file-creation`,
-`cpp/integer-multiplication-cast-to-long`). The file keeps its CRLF line endings.
-
-- Output files are created through `stbiw__fopen_wb`, which uses `open()`
-  (`_open()` on Windows) with mode `0644`, instead of `fopen(..., "wb")`
-  (mode `0666`).
-- Buffer sizes in `stbi__sbgrowf` and in the PNG encoder are computed in `size_t`
-  instead of `int`.
-
-## `src/stb_image.h`, `src/stb_dxt.h`, `src/stb_truetype.h` (stb, public domain / MIT)
-
-Synced with `nothings/stb` on 2026-12-19: `stb_image.h` v2.34, `stb_truetype.h`
-v1.28, `stb_dxt.h` v1.13. Same versions as the copies in Aurore.
-
-- `stb_dxt.h`: upstream file, no local change.
-- `stb_image.h`: upstream file plus two changes, both computing a length in `size_t`
-  (CodeQL `cpp/integer-multiplication-cast-to-long`): `memcpy(dest, cur, (size_t) x*img_n)`
-  in the PNG unfilter code, and the `memset` of the JPEG coefficients (`w2 * h2 * sizeof(short)`). The other `size_t` change made for
-  the same alert is no longer needed: upstream now uses `stbi__malloc_mad4`.
-- `stb_truetype.h`: not an upstream file. It is v1.28 with two local changes, kept
-  when updating. Upstream's own fixes were ported by hand (the layout differs, so
-  a merge does not apply).
-  - The streaming option (`STBTT_STREAM_TYPE`, from htcw): data is read through
-    `ttBYTE/ttUSHORT/ttSHORT/ttULONG(data, offset)` instead of pointer
-    arithmetic; the file is also reformatted.
-  - Glyph parsing bounded by the glyph's data (CVE-2026-18497).
-  - Ported from 1.27/1.28: symbol cmap fallback, cmap format 4 `idDelta` applied
-    to `glyphIdArray` entries, `stbtt_GetGlyphBox` return value for CFF,
-    `start_off` look-ahead at the end of a contour, composite glyph transform
-    (no double scaling, `SCALED_COMPONENT_OFFSET`), missing `return` in the CFF
-    subroutine lookup, GPOS minor version 1, extension lookups (type 9) and value
-    format 68, kerning falls back to the `kern` table when GPOS gives 0, no
-    division by zero in the rasterizer, missing-glyph copy across ranges, `equal`
-    renamed `stbtt__equal`, empty SDF bitmaps zero their outputs, SDF epsilon,
-    and the new vertical metrics, underline metrics and `stbtt_ScaleForPixelWidth`.
-  - Not ported: `stbtt_GetFontNameDefault` and its UTF-16 conversion (not used here;
-    the streaming mode would need its own copy), the `const int *` of
-    `array_of_unicode_codepoints`, and comment-only changes.
+`stb_image.h` and `stb_truetype.h` come from the submodule `extern/stb`, the
+[boreale-labs/stb](https://github.com/boreale-labs/stb) fork (branch `aurore`). Its own
+`PATCHES.md` lists what differs from upstream: change them there, then move the pin here.
 
 ## `backends/gl/nanovg_gl.h`: two-level mips (PS5)
 
@@ -91,22 +56,6 @@ with libounce, in the `deko3d backend (Switch 2, drako3d)` CI job (pins of Auror
 run on a console. The prebuilt `.dksh` shaders are Maxwell's and must never be loaded on
 a Switch 2: the app builds them with `uam2` (Aurore's `switch2` job checks it).
 
-
-## `src/stb_truetype.h`: integer types outside the implementation guard (2026-12-21)
-
-`stbtt_uint8` to `stbtt_int32` were typedef'd only under `STB_TRUETYPE_IMPLEMENTATION`, but
-the declarations of the SVG and font-name functions use `stbtt_uint32`, so a file that
-includes the header without the implementation (Aurore's tests) did not compile. The
-typedefs now come before the guard. The `build.yml` `core` job includes the header alone.
-
-## `src/stb_truetype.h`: GPOS lookup list offset (2026-12-21)
-
-`stbtt_GetGlyphKernAdvance` found no kerning in a font whose pairs are in GPOS (Aurore's
-text font, Inter): the lookup list was read at `lookupListOffset` from the start of the
-font instead of from the start of the GPOS table (`info->gpos + lookupListOffset`), in
-`stbtt__GetGlyphGPOSInfoAdvance` and `stbtt_KernTableCheck`. Text drawn through this copy
-had no kerning. Checked against stb 1.28's own copy on Aurore's three fonts: same advances
-for every pair.
 
 ## `src/fontstash.h`, `src/nanovg.h`, `src/nanovg.c`: variable font axes (2026-12-21)
 

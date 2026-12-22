@@ -1,6 +1,6 @@
 /* nvgBackdropBlur() on a real GL context, against a Gaussian computed here.
    No window or GPU needed: an EGL surfaceless context, Mesa's software renderer will do.
-     cc -std=c99 -Wall -Isrc -Ibackends/gl ci/gl_blur_test.c src/nanovg.c -lEGL -lGL -lm -o gl_blur_test
+     cc -std=c99 -Wall -Isrc -Iextern/stb -Ibackends/gl ci/gl_blur_test.c src/nanovg.c -lEGL -lGL -lm -o gl_blur_test
      cc -std=c99 -Wall -DCHECK_GLES2 ... -lEGL -lGLESv2 -lm   (or -DCHECK_GLES3)
      ./gl_blur_test */
 #include <math.h>

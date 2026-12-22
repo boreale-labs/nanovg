@@ -1,7 +1,7 @@
 // Host test: a font drawn by a rasterizer of the caller's (nvgSetFontRasterizer): what it
 // is asked, where its glyphs land, whole pixels or fractions of one, and the glyphs it
 // refuses, left to fontstash's own.
-//   cc -std=c99 -Wall -Isrc ci/rasterizer_test.c src/nanovg.c -lm -o /tmp/rasterizer_test
+//   cc -std=c99 -Wall -Isrc -Iextern/stb ci/rasterizer_test.c src/nanovg.c -lm -o /tmp/rasterizer_test
 //   /tmp/rasterizer_test example/Roboto-Regular.ttf
 #include <math.h>
 #include <stdio.h>
