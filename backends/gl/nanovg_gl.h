@@ -264,7 +264,7 @@ typedef struct GLNVGblurTarget GLNVGblurTarget;
 
 struct GLNVGblurProgram {
 	GLNVGshader shader;
-	GLint locScale, locOffset, locClamp, locStep, locTaps;
+	GLint locScale, locOffset, locClamp, locStep, locTaps, locSaturation, locLuminosity;
 };
 typedef struct GLNVGblurProgram GLNVGblurProgram;
 
@@ -1414,11 +1414,27 @@ static int glnvg__createBlurProgram(GLNVGblurProgram* program, const char* name,
 		"#ifdef GAUSS\n"
 		"	uniform vec2 uvStep;\n"
 		"	uniform vec2 taps[GAUSS];\n" // offset in texels, weight
+		"	uniform float saturation;\n"
+		"	uniform vec2 luminosity;\n" // a lightness, how much
+		"// The lightness l in place of c's own, as the luminosity blend mode does it\n"
+		"vec3 setLum(vec3 c, float l) {\n"
+		"	c += l - dot(c, vec3(0.3, 0.59, 0.11));\n"
+		"	float low = min(min(c.r, c.g), c.b), high = max(max(c.r, c.g), c.b);\n"
+		"	if (low < 0.0) c = l + (c - l) * l / (l - low);\n"
+		"	if (high > 1.0) c = l + (c - l) * (1.0 - l) / (high - l);\n"
+		"	return c;\n"
+		"}\n"
 		"void main(void) {\n"
 		"	vec4 sum = SAMPLE(uv) * taps[0].y;\n"
 		"	for (int i = 1; i < GAUSS; i++) {\n"
 		"		vec2 d = uvStep * taps[i].x;\n"
 		"		sum += (SAMPLE(uv + d) + SAMPLE(uv - d)) * taps[i].y;\n"
+		"	}\n"
+		"	if (saturation != 1.0 || luminosity.y > 0.0) {\n"
+		"		vec3 c = sum.a > 0.0 ? sum.rgb / sum.a : vec3(0.0);\n"
+		"		c = clamp(mix(vec3(dot(c, vec3(0.2126, 0.7152, 0.0722))), c, saturation), 0.0, 1.0);\n"
+		"		c = mix(c, setLum(c, luminosity.x), luminosity.y);\n"
+		"		sum.rgb = c * sum.a;\n"
 		"	}\n"
 		"	outColor = sum;\n"
 		"}\n"
@@ -1434,6 +1450,8 @@ static int glnvg__createBlurProgram(GLNVGblurProgram* program, const char* name,
 	program->locClamp = glGetUniformLocation(program->shader.prog, "uvClamp");
 	program->locStep = glGetUniformLocation(program->shader.prog, "uvStep");
 	program->locTaps = glGetUniformLocation(program->shader.prog, "taps");
+	program->locSaturation = glGetUniformLocation(program->shader.prog, "saturation");
+	program->locLuminosity = glGetUniformLocation(program->shader.prog, "luminosity");
 	return 1;
 }
 
@@ -1515,7 +1533,7 @@ static void glnvg__blurTaps(float sigma, float* taps)
 		taps[i*2+1] /= sum;
 }
 
-static int glnvg__renderBackdropBlur(void* uptr, const float* bounds, float sigma, float* place)
+static int glnvg__renderBackdropBlur(void* uptr, const float* bounds, float sigma, const NVGbackdropFilter* filter, float* place)
 {
 	GLNVGcontext* gl = (GLNVGcontext*)uptr;
 	GLNVGblur* blur = &gl->blur;
@@ -1630,8 +1648,14 @@ static int glnvg__renderBackdropBlur(void* uptr, const float* bounds, float sigm
 		glUseProgram(blur->gauss.shader.prog);
 		glUniform1i(blur->gauss.shader.loc[GLNVG_LOC_TEX], 0);
 		glUniform2fv(blur->gauss.locTaps, GLNVG_BLUR_TAPS, taps);
+		glUniform1f(blur->gauss.locSaturation, 1.0f);
+		glUniform2f(blur->gauss.locLuminosity, 0.0f, 0.0f);
 		glUniform2f(blur->gauss.locStep, 1.0f / blur->levels[levels].width, 0.0f);
 		ok = glnvg__blurPass(&blur->gauss, &blur->levels[levels], w[levels], h[levels], &blur->half, w[levels] + 2, h[levels], -1, 0, 1.0f, 0);
+		// The colors change once blurred both ways
+		glUniform1f(blur->gauss.locSaturation, filter->saturation);
+		glUniform2f(blur->gauss.locLuminosity, 0.3f * filter->luminosity.r + 0.59f * filter->luminosity.g + 0.11f * filter->luminosity.b,
+					filter->luminosity.a);
 		glUniform2f(blur->gauss.locStep, 0.0f, 1.0f / blur->half.height);
 		ok = ok && glnvg__blurPass(&blur->gauss, &blur->half, w[levels] + 2, h[levels], &blur->result, w[levels] + 2, h[levels] + 2, 0, -1, 1.0f, 1);
 	}

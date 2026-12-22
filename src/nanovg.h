@@ -710,10 +710,20 @@ void nvgStencilClear(NVGcontext* ctx);
 // ES 2 and 3 can, consoles left out), between nvgStencil() and nvgStencilClear(), or when
 // the rectangle is off the view: fill with an opaque color instead.
 //
+// filter (NULL: none) changes the blurred colors, as the systems' materials do before they
+// lay their tint: first the saturation, then the luminosity.
+//
 // The paint is valid until the next nvgBackdropBlur() or the end of the frame. Each call
 // sends the pending drawing to the GPU and reads the framebuffer back into a texture:
 // use it for one or two surfaces of a screen, not for every cell of a list.
-int nvgBackdropBlur(NVGcontext* ctx, float x, float y, float w, float h, float sigma, NVGpaint* paint);
+struct NVGbackdropFilter {
+	float saturation;		// 1 keeps the colors, 0 is gray, over 1 is livelier (CSS saturate())
+	NVGcolor luminosity;	// Gives its lightness to the backdrop, which keeps its hue (the
+							// "luminosity" blend mode); alpha is how much, 0 for none
+};
+typedef struct NVGbackdropFilter NVGbackdropFilter;
+
+int nvgBackdropBlur(NVGcontext* ctx, float x, float y, float w, float h, float sigma, const NVGbackdropFilter* filter, NVGpaint* paint);
 
 //
 // Internal Render API
@@ -781,10 +791,11 @@ struct NVGparams {
 	void (*renderTriangles)(void* uptr, NVGpaint* paint, NVGcompositeOperationState compositeOperation, NVGscissor* scissor, const NVGvertex* verts, int nverts, float fringe);
 	void (*renderDelete)(void* uptr);
 	// Optional (NULL: no backdrop blur). Draws what is queued, then blurs the framebuffer
-	// under bounds (x, y, w, h in view units, inside the view) by sigma. Returns an image,
+	// under bounds (x, y, w, h in view units, inside the view) by sigma, and applies
+	// filter (never NULL). Returns an image,
 	// 0 on failure, and the place of the whole image in the view (x, y, w, h). The image
 	// stays the backend's.
-	int (*renderBackdropBlur)(void* uptr, const float* bounds, float sigma, float* place);
+	int (*renderBackdropBlur)(void* uptr, const float* bounds, float sigma, const NVGbackdropFilter* filter, float* place);
 };
 typedef struct NVGparams NVGparams;
 

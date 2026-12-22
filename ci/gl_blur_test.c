@@ -138,7 +138,7 @@ static void blurOnce(NVGcontext* vg, const char* name, int x, int y, int w, int 
 	NVGpaint paint;
 	begin(vg, ratio); backdrop(vg); nvgEndFrame(vg); readPixels(before);
 	begin(vg, ratio); backdrop(vg);
-	CHECK(nvgBackdropBlur(vg, x, y, w, h, sigma, &paint) == 1, "%s: refused", name);
+	CHECK(nvgBackdropBlur(vg, x, y, w, h, sigma, NULL, &paint) == 1, "%s: refused", name);
 	nvgShapeAntiAlias(vg, 0);
 	nvgBeginPath(vg); nvgRect(vg, x, y, w, h); nvgFillPaint(vg, paint); nvgFill(vg);
 	nvgEndFrame(vg); readPixels(after);
@@ -188,7 +188,7 @@ int main(void)
 	begin(vg, 1); backdrop(vg); nvgEndFrame(vg); readPixels(before);
 	begin(vg, 1); backdrop(vg);
 	nvgTranslate(vg, 60, 50); nvgScale(vg, 2, 2);
-	CHECK(nvgBackdropBlur(vg, 0, 0, 70, 45, 5, &paint) == 1, "transform: refused");
+	CHECK(nvgBackdropBlur(vg, 0, 0, 70, 45, 5, NULL, &paint) == 1, "transform: refused");
 	nvgShapeAntiAlias(vg, 0);
 	nvgBeginPath(vg); nvgRect(vg, 0, 0, 70, 45); nvgFillPaint(vg, paint); nvgFill(vg);
 	nvgEndFrame(vg); readPixels(after);
@@ -197,10 +197,10 @@ int main(void)
 	/* Two in a frame: the second sees the first; what is drawn later is not blurred */
 	begin(vg, 1);
 	nvgBeginPath(vg); nvgRect(vg, 0, 0, W, H); nvgFillColor(vg, nvgRGB(255, 255, 255)); nvgFill(vg);
-	CHECK(nvgBackdropBlur(vg, 0, 0, 100, 100, 8, &paint) == 1, "first");
+	CHECK(nvgBackdropBlur(vg, 0, 0, 100, 100, 8, NULL, &paint) == 1, "first");
 	nvgBeginPath(vg); nvgRect(vg, 0, 0, 100, 100); nvgFillPaint(vg, paint); nvgFill(vg);
 	nvgBeginPath(vg); nvgRect(vg, 0, 0, 160, 120); nvgFillColor(vg, nvgRGB(255, 0, 0)); nvgFill(vg);
-	CHECK(nvgBackdropBlur(vg, 20, 20, 60, 60, 4, &second) == 1, "second");
+	CHECK(nvgBackdropBlur(vg, 20, 20, 60, 60, 4, NULL, &second) == 1, "second");
 	nvgBeginPath(vg); nvgRect(vg, 0, 0, W, H); nvgFillColor(vg, nvgRGB(0, 0, 255)); nvgFill(vg);
 	nvgBeginPath(vg); nvgRect(vg, 20, 20, 60, 60); nvgFillPaint(vg, second); nvgFill(vg);
 	nvgEndFrame(vg); readPixels(after);
@@ -209,15 +209,34 @@ int main(void)
 	p = after + (200*W+300)*4;
 	CHECK(p[0] == 0 && p[2] == 255, "drawn after: %d %d %d", p[0], p[1], p[2]);
 
+	/* The filter: a flat backdrop makes it exact */
+	{
+		NVGbackdropFilter filter;
+		int want[3][3] = { { 255, 97, 35 }, { 127, 127, 127 }, { 255, 184, 157 } }, i, c;
+		/* saturate(1.8) of (200, 110, 76), saturate(0), then a lightness of 202/255 in full */
+		float saturations[3] = { 1.8f, 0.0f, 1.0f };
+		for (i = 0; i < 3; i++) {
+			filter.saturation = saturations[i];
+			filter.luminosity = i == 2 ? nvgRGB(202, 202, 202) : nvgRGBA(0, 0, 0, 0);
+			begin(vg, 1);
+			nvgBeginPath(vg); nvgRect(vg, 0, 0, W, H); nvgFillColor(vg, nvgRGB(200, 110, 76)); nvgFill(vg);
+			CHECK(nvgBackdropBlur(vg, 20, 20, 60, 60, 8, &filter, &paint) == 1, "filter %d", i);
+			nvgBeginPath(vg); nvgRect(vg, 20, 20, 60, 60); nvgFillPaint(vg, paint); nvgFill(vg);
+			nvgEndFrame(vg); readPixels(after);
+			p = after + (50*W+50)*4;
+			for (c = 0; c < 3; c++) CHECK(abs(p[c] - want[i][c]) <= 2, "filter %d: %d %d %d", i, p[0], p[1], p[2]);
+		}
+	}
+
 	/* Refused: off the view, empty, under a stencil */
 	begin(vg, 1);
-	CHECK(nvgBackdropBlur(vg, W + 5, 0, 50, 50, 8, &paint) == 0, "off the view");
-	CHECK(nvgBackdropBlur(vg, 0, 0, 0, 50, 8, &paint) == 0, "empty");
-	CHECK(nvgBackdropBlur(vg, 0, 0, 50, 50, 0, &paint) == 0, "no blur");
+	CHECK(nvgBackdropBlur(vg, W + 5, 0, 50, 50, 8, NULL, &paint) == 0, "off the view");
+	CHECK(nvgBackdropBlur(vg, 0, 0, 0, 50, 8, NULL, &paint) == 0, "empty");
+	CHECK(nvgBackdropBlur(vg, 0, 0, 50, 50, 0, NULL, &paint) == 0, "no blur");
 	nvgBeginPath(vg); nvgRect(vg, 0, 0, 50, 50); nvgFillColor(vg, nvgRGB(0, 0, 0)); nvgStencil(vg);
-	CHECK(nvgBackdropBlur(vg, 0, 0, 50, 50, 8, &paint) == 0, "stencil");
+	CHECK(nvgBackdropBlur(vg, 0, 0, 50, 50, 8, NULL, &paint) == 0, "stencil");
 	nvgBeginPath(vg); nvgRect(vg, 0, 0, 50, 50); nvgStencilClear(vg);
-	CHECK(nvgBackdropBlur(vg, 0, 0, 50, 50, 8, &paint) == 1, "after the stencil");
+	CHECK(nvgBackdropBlur(vg, 0, 0, 50, 50, 8, NULL, &paint) == 1, "after the stencil");
 	nvgCancelFrame(vg);
 
 	CHECK(glGetError() == GL_NO_ERROR, "GL error left");

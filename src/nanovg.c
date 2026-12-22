@@ -3041,11 +3041,12 @@ void nvgStencilClear(NVGcontext* ctx)
 	ctx->stencilActive = 0;
 }
 
-int nvgBackdropBlur(NVGcontext* ctx, float x, float y, float w, float h, float sigma, NVGpaint* paint)
+int nvgBackdropBlur(NVGcontext* ctx, float x, float y, float w, float h, float sigma, const NVGbackdropFilter* filter, NVGpaint* paint)
 {
 	NVGstate* state = nvg__getState(ctx);
 	float corners[8], bounds[4], place[4], inv[6];
 	float x0, y0, x1, y1;
+	NVGbackdropFilter plain;
 	int i, image;
 
 	// A backend draws its queue here, and the stencil test does not outlive a flush
@@ -3084,7 +3085,12 @@ int nvgBackdropBlur(NVGcontext* ctx, float x, float y, float w, float h, float s
 	bounds[1] = y0;
 	bounds[2] = x1 - x0;
 	bounds[3] = y1 - y0;
-	image = ctx->params.renderBackdropBlur(ctx->params.userPtr, bounds, sigma * nvg__getAverageScale(state->xform), place);
+	if (filter == NULL) {
+		plain.saturation = 1.0f;
+		plain.luminosity = nvgRGBA(0, 0, 0, 0);
+		filter = &plain;
+	}
+	image = ctx->params.renderBackdropBlur(ctx->params.userPtr, bounds, sigma * nvg__getAverageScale(state->xform), filter, place);
 	if (image == 0)
 		return 0;
 

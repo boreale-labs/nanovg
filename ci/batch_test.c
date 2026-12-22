@@ -61,7 +61,7 @@ static void shapes(NVGcontext* vg, int font)
 	nvgBeginFrame(vg, 800, 600, 1);
 	nvgFillColor(vg, nvgRGBA(0, 0, 255, 255));
 	for (i = 0; i < 10; i++) { nvgBeginPath(vg); nvgRect(vg, i * 30.0f, 0, 20, 20); nvgFill(vg); }          // 10 convex -> 1
-	if (nvgBackdropBlur(vg, 0, 0, 100, 100, 8, &blur)) g_blurred = 1;                                        // no such backend call: refused, and breaks no run
+	if (nvgBackdropBlur(vg, 0, 0, 100, 100, 8, NULL, &blur)) g_blurred = 1;                                  // no such backend call: refused, and breaks no run
 	nvgBeginPath(vg); nvgCircle(vg, 100, 100, 30); nvgFill(vg);                                              // convex, joins them: 11 -> 1
 	nvgFillColor(vg, nvgRGBA(0, 255, 0, 255));
 	nvgBeginPath(vg); nvgRect(vg, 0, 50, 20, 20); nvgFill(vg);                                               // other paint
