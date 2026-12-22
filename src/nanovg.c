@@ -2722,6 +2722,19 @@ int nvgCopyFallbackFonts(NVGcontext* ctx, int from, int to)
 	return fonsCopyFallbacks(ctx->fs, from, to);
 }
 
+int nvgSetFontRasterizer(NVGcontext* ctx, int font, const NVGfontRasterizer* rasterizer)
+{
+	FONSrasterizer r;
+	nvg__textCacheClear(ctx);
+	if (rasterizer == NULL) return fonsSetFontRasterizer(ctx->fs, font, NULL);
+	r.userPtr = rasterizer->userPtr;
+	r.subpixel = rasterizer->subpixel;
+	r.measure = rasterizer->measure;
+	r.render = rasterizer->render;
+	r.destroy = rasterizer->destroy;
+	return fonsSetFontRasterizer(ctx->fs, font, &r);
+}
+
 int nvgSetFontVariation(NVGcontext* ctx, int font, const char* tag, float value)
 {
 	nvg__textCacheClear(ctx);

@@ -69,6 +69,17 @@ pass (saturation, then the luminosity blend mode), as the systems' materials do 
 tint. `ci/gl_blur_test.c` compares it with a computed Gaussian: 2.4/255
 at worst.
 
+## `src/fontstash.h`, `src/nanovg.*`: another rasterizer for a font
+
+Not an upstream change. `nvgSetFontRasterizer()` gives one font a rasterizer of the
+caller's (`FONSrasterizer`: measure a glyph, draw its coverage), such as DirectWrite,
+CoreText or FreeType with the user's settings; the atlas, the fallbacks, the kerning and
+the line metrics stay fontstash's. With `subpixel` above 1 the font's advances are not
+rounded to whole pixels and each glyph is drawn at the nearest fraction of a pixel, one
+picture per fraction in the atlas (`FONSglyph.phase`). A font without a rasterizer is
+drawn and measured as before. `ci/rasterizer_test.c` checks both, and a glyph the
+rasterizer refuses.
+
 ## Switch 2 (drako3d), checked 2026-12-20
 
 No patch: the deko3d backend (`backends/deko3d/`) compiles unchanged against

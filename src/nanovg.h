@@ -604,6 +604,21 @@ int nvgSetFontVariation(NVGcontext* ctx, int font, const char* tag, float value)
 const unsigned char* nvgGetFontData(NVGcontext* ctx, int font, int* size, int* faceIndex);
 int nvgCopyFallbackFonts(NVGcontext* ctx, int from, int to);
 
+// Another rasterizer for one font, such as the system's (DirectWrite, CoreText, FreeType with the
+// user's settings): the same as FONSrasterizer (fontstash.h), where each member is described.
+struct NVGfontRasterizer {
+	void* userPtr;
+	int subpixel;
+	int (*measure)(void* uptr, int glyph, float size, float shift, int* x0, int* y0, int* x1, int* y1, float* advance);
+	int (*render)(void* uptr, int glyph, float size, float shift, unsigned char* output, int width, int height, int stride);
+	void (*destroy)(void* uptr);
+};
+typedef struct NVGfontRasterizer NVGfontRasterizer;
+
+// Draws `font` with `rasterizer` (copied), or with nanovg's own again when NULL. To call right after
+// the font is created. Returns 1, and the font then owns `userPtr`; 0 if it could not be set.
+int nvgSetFontRasterizer(NVGcontext* ctx, int font, const NVGfontRasterizer* rasterizer);
+
 // Finds a loaded font of specified name, and returns handle to it, or -1 if the font is not found.
 int nvgFindFont(NVGcontext* ctx, const char* name);
 
