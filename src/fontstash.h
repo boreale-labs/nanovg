@@ -1468,10 +1468,16 @@ int fonsGetFontByName(FONScontext* s, const char* name)
 
 const unsigned char* fonsGetFontData(FONScontext* s, int font, int* size, int* faceIndex)
 {
+#ifdef FONTSTASH_STREAM_IMPLEMENTATION
+	// A streamed font keeps no bytes in memory
+	FONS_NOTUSED(s); FONS_NOTUSED(font); FONS_NOTUSED(size); FONS_NOTUSED(faceIndex);
+	return NULL;
+#else
 	if (font < 0 || font >= s->nfonts || !s->fonts[font]->data) return NULL;
 	if (size) *size = s->fonts[font]->dataSize;
 	if (faceIndex) *faceIndex = s->fonts[font]->faceIndex;
 	return s->fonts[font]->data;
+#endif
 }
 
 int fonsCopyFallbacks(FONScontext* s, int from, int to)
