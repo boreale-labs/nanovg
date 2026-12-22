@@ -64,6 +64,7 @@ static float box_kern(void* u, int left, int right, float size)
 }
 static void box_destroy(void* u) { ((Boxes*)u)->destroyed++; }
 
+static float spacing; // of draw(): a new frame forgets the context's
 static float draw(NVGcontext* vg, int font, float x, const char* text)
 {
 	float end;
@@ -71,6 +72,7 @@ static float draw(NVGcontext* vg, int font, float x, const char* text)
 	nvgBeginFrame(vg, 400, 100, 1);
 	nvgFontFaceId(vg, font);
 	nvgFontSize(vg, 20);
+	nvgTextLetterSpacing(vg, spacing);
 	end = nvgText(vg, x, 50, text, NULL);
 	nvgEndFrame(vg);
 	return end;
@@ -161,6 +163,18 @@ int main(int argc, char** argv)
 	r.subpixel = 1;
 	CHECK(nvgSetFontRasterizer(vg, a, &r) == 1);
 	CHECK(draw(vg, a, 10, "nnn") == 10 + 3 * 6 - 2 * 2);
+	// The letter spacing is not: a quarter of a pixel adds up, and each glyph is still on a whole one
+	spacing = 0.25f;
+	before = draw(vg, a, 10, "nnnnn");
+	CHECK(before == 10 + 5 * 6 - 4 * 2 + 4 * 0.25f && quads[4][0] == 10 + 4 * 6 - 4 * 2 + 1);
+	// fontstash's own glyphs too, both ways
+	spacing = 0;
+	before = draw(vg, own, 10, "nnnnn");
+	spacing = 0.4f;
+	CHECK(fabsf(draw(vg, own, 10, "nnnnn") - before - 4 * 0.4f) < 0.001f);
+	spacing = -0.4f;
+	CHECK(fabsf(draw(vg, own, 10, "nnnnn") - before + 4 * 0.4f) < 0.001f);
+	spacing = 0;
 	r.kern = NULL;
 
 	// Shades: one picture for each, none more when the font has a single one

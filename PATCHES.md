@@ -133,3 +133,9 @@ UAX #14. `ci/line_break_test.c` checks both.
 Not an upstream change. `nvgGetFallbackFont()` reads the fallbacks of a font, in order, and
 `nvgFontHasGlyph()` says whether a font has a character without them: enough for a caller to
 give a bold face bold fallbacks, and to know which font draws a character.
+
+## `src/fontstash.h`: letter spacing keeps its fraction
+
+Not an upstream change. Fonts placed on whole pixels rounded the letter spacing with the
+kerning: 0.25 px was nothing and 0.5 px a whole pixel after each letter. The kerning alone is
+rounded now and the spacing adds up; each glyph is still drawn on a whole pixel.

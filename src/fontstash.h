@@ -1888,8 +1888,9 @@ static float fons__kern(const FONSfont* font, int prevGlyphIndex, int index, sho
 		adv = fons__tt_getGlyphKernAdvance((FONSttFontImpl*)&font->font, prevGlyphIndex, index) * scale;
 	if (fons__fractional(font)) return adv + spacing;
 	// Fontstash's own rounding brings what is negative closer to 0: -1 becomes 0
-	if (font->rasterizer.measure != NULL) return floorf(adv + spacing + 0.5f);
-	return (float)(int)(adv + spacing + 0.5f);
+	// The spacing keeps its fraction: rounded too, half a pixel would be a whole one after each letter
+	if (font->rasterizer.measure != NULL) return floorf(adv + 0.5f) + spacing;
+	return (float)(int)(adv + 0.5f) + spacing;
 }
 
 static FONSglyph* fons__getGlyph(FONScontext* stash, FONSfont* font, unsigned int codepoint,
