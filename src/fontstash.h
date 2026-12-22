@@ -166,6 +166,10 @@ int fonsSetFontVariation(FONScontext* s, int font, const char* tag, float value)
 // face index; and the fallbacks of one font given to another, for a second face of the same bytes.
 const unsigned char* fonsGetFontData(FONScontext* s, int font, int* size, int* faceIndex);
 int fonsCopyFallbacks(FONScontext* s, int from, int to);
+// The fallback of `font` at `index`, in the order they are looked up; FONS_INVALID past the last.
+int fonsGetFallback(FONScontext* s, int font, int index);
+// Whether `font` itself, its fallbacks aside, has a glyph for `codepoint`.
+int fonsHasGlyph(FONScontext* s, int font, unsigned int codepoint);
 // Draws the glyphs of `font` with `rasterizer` (copied), or again with fontstash's own when
 // NULL. Its glyphs are drawn again; to call before a font that falls back on it draws or
 // measures anything, as what that one has in the atlas keeps its shape. The font owns
@@ -1538,6 +1542,18 @@ int fonsCopyFallbacks(FONScontext* s, int from, int to)
 	for (i = 0; i < s->fonts[from]->nfallbacks; i++)
 		n += fonsAddFallbackFont(s, to, s->fonts[from]->fallbacks[i]);
 	return n;
+}
+
+int fonsGetFallback(FONScontext* s, int font, int index)
+{
+	if (font < 0 || font >= s->nfonts || index < 0 || index >= s->fonts[font]->nfallbacks) return FONS_INVALID;
+	return s->fonts[font]->fallbacks[index];
+}
+
+int fonsHasGlyph(FONScontext* s, int font, unsigned int codepoint)
+{
+	if (font < 0 || font >= s->nfonts) return 0;
+	return fons__tt_getGlyphIndex(&s->fonts[font]->font, codepoint) != 0;
 }
 
 int fonsSetFontRasterizer(FONScontext* s, int font, const FONSrasterizer* rasterizer)
