@@ -55,6 +55,20 @@ conversion); two levels cost about 0.4 ms. Sampling stays on level 0, so the pic
 is the same. Off by default: Switch (deko3d) and desktop GL are unchanged. Not
 tested on a PS5 (no console). The CI job `gl` compiles it with `-DNVG_PS5`.
 
+## `src/nanovg.*`, `backends/gl/nanovg_gl.h`: backdrop blur
+
+Not an upstream change. `nvgBackdropBlur()` draws what is queued, copies the framebuffer
+under a rectangle, halves it until the kernel is small, blurs it in two passes and returns
+a paint. `NVGparams.renderBackdropBlur` is the backend's part: `NULL` (every backend but
+GL) makes the call return 0, and the caller fills with an opaque color. GL3, GLES2 and
+GLES3 have it; GL2 (no framebuffer objects in its core) and the consoles do not, and
+`NANOVG_GL_NO_BACKDROP_BLUR` leaves it out. Its shaders and textures are created on the
+first call only. The program header of the GL shaders moved out of `glnvg__renderCreate`
+(`glnvg__shaderHeader`). An optional `NVGbackdropFilter` changes the blurred colors in the last
+pass (saturation, then the luminosity blend mode), as the systems' materials do under their
+tint. `ci/gl_blur_test.c` compares it with a computed Gaussian: 2.4/255
+at worst.
+
 ## Switch 2 (drako3d), checked 2026-12-20
 
 No patch: the deko3d backend (`backends/deko3d/`) compiles unchanged against

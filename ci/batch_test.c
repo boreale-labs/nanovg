@@ -52,12 +52,16 @@ static void scene(NVGcontext* vg, int font)
 	nvgEndFrame(vg);
 }
 
+static int g_blurred;
+
 static void shapes(NVGcontext* vg, int font)
 {
+	NVGpaint blur;
 	int i;
 	nvgBeginFrame(vg, 800, 600, 1);
 	nvgFillColor(vg, nvgRGBA(0, 0, 255, 255));
 	for (i = 0; i < 10; i++) { nvgBeginPath(vg); nvgRect(vg, i * 30.0f, 0, 20, 20); nvgFill(vg); }          // 10 convex -> 1
+	if (nvgBackdropBlur(vg, 0, 0, 100, 100, 8, NULL, &blur)) g_blurred = 1;                                  // no such backend call: refused, and breaks no run
 	nvgBeginPath(vg); nvgCircle(vg, 100, 100, 30); nvgFill(vg);                                              // convex, joins them: 11 -> 1
 	nvgFillColor(vg, nvgRGBA(0, 255, 0, 255));
 	nvgBeginPath(vg); nvgRect(vg, 0, 50, 20, 20); nvgFill(vg);                                               // other paint
@@ -122,6 +126,7 @@ int main(int argc, char** argv)
 	if (on.ev[0].kind != 1 || on.ev[0].npaths != 11 || on.ev[3].npaths != 2 || on.ev[4].kind != 2 || on.ev[4].npaths != 5) { fprintf(stderr, "FAIL: unexpected groups\n"); fails++; }
 	if (hoff != hon) { fprintf(stderr, "FAIL: vertices differ between the two streams\n"); fails++; }
 	if (g_unmarked != 0) { fprintf(stderr, "FAIL: merged fill paths without NVG_PATH_CONVEX_BATCH\n"); fails++; }
+	if (g_blurred) { fprintf(stderr, "FAIL: a backdrop blur without a backend for it\n"); fails++; }
 	if (fails) return 1;
 	printf("OK\n");
 	return 0;

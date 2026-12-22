@@ -172,6 +172,8 @@ struct NVGcontext {
 	NVGvertex* batchVerts;
 	int batchNverts, batchCverts;
 	int batchedCalls;
+	int stencilActive; // between nvgStencil and nvgStencilClear
+	float viewWidth, viewHeight;
 	int mergedCalls;
 	// Convex fills or strokes waiting to be merged (NVGparams.batchFlags). Paths
 	// are kept with offsets into shapeVerts, which may move while it grows.
@@ -620,6 +622,9 @@ void nvgBeginFrame(NVGcontext* ctx, float windowWidth, float windowHeight, float
 
 	ctx->params.renderViewport(ctx->params.userPtr, windowWidth, windowHeight, devicePixelRatio);
 
+	ctx->viewWidth = windowWidth;
+	ctx->viewHeight = windowHeight;
+	ctx->stencilActive = 0;
 	ctx->drawCallCount = 0;
 	ctx->fillTriCount = 0;
 	ctx->strokeTriCount = 0;
@@ -3023,6 +3028,7 @@ void nvgStencil(NVGcontext* ctx)
 	NVGstate* state = nvg__getState(ctx);
 	state->scissor.stencilFlag = NVG_STENCIL_ENABLE;
 	nvgFill(ctx);
+	ctx->stencilActive = 1;
 	state->scissor.stencilFlag = NVG_STENCIL_DEFAULT;
 }
 
@@ -3032,6 +3038,66 @@ void nvgStencilClear(NVGcontext* ctx)
 	state->scissor.stencilFlag = NVG_STENCIL_CLEAR;
 	nvgFill(ctx);
 	state->scissor.stencilFlag = NVG_STENCIL_DEFAULT;
+	ctx->stencilActive = 0;
+}
+
+int nvgBackdropBlur(NVGcontext* ctx, float x, float y, float w, float h, float sigma, const NVGbackdropFilter* filter, NVGpaint* paint)
+{
+	NVGstate* state = nvg__getState(ctx);
+	float corners[8], bounds[4], place[4], inv[6];
+	float x0, y0, x1, y1;
+	NVGbackdropFilter plain;
+	int i, image;
+
+	// A backend draws its queue here, and the stencil test does not outlive a flush
+	if (ctx->params.renderBackdropBlur == NULL || ctx->stencilActive || sigma <= 0.0f || w <= 0.0f || h <= 0.0f)
+		return 0;
+	if (!nvgTransformInverse(inv, state->xform))
+		return 0;
+
+	// The rectangle's bounding box in the view
+	nvgTransformPoint(&corners[0], &corners[1], state->xform, x, y);
+	nvgTransformPoint(&corners[2], &corners[3], state->xform, x+w, y);
+	nvgTransformPoint(&corners[4], &corners[5], state->xform, x+w, y+h);
+	nvgTransformPoint(&corners[6], &corners[7], state->xform, x, y+h);
+	x0 = x1 = corners[0];
+	y0 = y1 = corners[1];
+	for (i = 1; i < 4; i++) {
+		x0 = nvg__minf(x0, corners[i*2]);
+		x1 = nvg__maxf(x1, corners[i*2]);
+		y0 = nvg__minf(y0, corners[i*2+1]);
+		y1 = nvg__maxf(y1, corners[i*2+1]);
+	}
+	x0 = nvg__maxf(x0, 0.0f);
+	y0 = nvg__maxf(y0, 0.0f);
+	x1 = nvg__minf(x1, ctx->viewWidth);
+	y1 = nvg__minf(y1, ctx->viewHeight);
+	if (x1 <= x0 || y1 <= y0)
+		return 0;
+
+	if (ctx->textTextureDirty != 0) {
+		nvg__flushTextTexture(ctx);
+		ctx->textTextureDirty = 0;
+	}
+	nvg__flushBatch(ctx);
+
+	bounds[0] = x0;
+	bounds[1] = y0;
+	bounds[2] = x1 - x0;
+	bounds[3] = y1 - y0;
+	if (filter == NULL) {
+		plain.saturation = 1.0f;
+		plain.luminosity = nvgRGBA(0, 0, 0, 0);
+		filter = &plain;
+	}
+	image = ctx->params.renderBackdropBlur(ctx->params.userPtr, bounds, sigma * nvg__getAverageScale(state->xform), filter, place);
+	if (image == 0)
+		return 0;
+
+	// The image is placed in the view: nvgFillPaint applies the current transform again
+	*paint = nvgImagePattern(ctx, place[0], place[1], place[2], place[3], 0.0f, image, 1.0f);
+	nvgTransformMultiply(paint->xform, inv);
+	return 1;
 }
 
 

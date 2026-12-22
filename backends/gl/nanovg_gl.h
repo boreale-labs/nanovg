@@ -62,6 +62,15 @@ enum NVGcreateFlags {
 #  error "NANOVG_GL_TWO_MIPS needs the GL3 or GLES3 backend"
 #endif
 
+// nvgBackdropBlur(). Needs framebuffer objects, which are core from GL 3 and GLES 2 on.
+// Left out of the consoles, which show a flat color instead: their GL drivers take
+// prebuilt shaders only, or have no time for it. NANOVG_GL_NO_BACKDROP_BLUR leaves it out
+// elsewhere.
+#if (defined(NANOVG_GL3) || defined(NANOVG_GLES2) || defined(NANOVG_GLES3)) && !defined(NANOVG_GL_NO_BACKDROP_BLUR) && \
+	!defined(PS4) && !defined(NVG_PS5) && !defined(__PSV__) && !defined(__vita__) && !defined(__SWITCH__) && !defined(__3DS__)
+#  define NANOVG_GL_BACKDROP_BLUR 1
+#endif
+
 // Creates NanoVG contexts for different OpenGL (ES) versions.
 // Flags should be combination of the create flags above.
 
@@ -243,8 +252,40 @@ struct GLNVGfragUniforms {
 };
 typedef struct GLNVGfragUniforms GLNVGfragUniforms;
 
+#if NANOVG_GL_BACKDROP_BLUR
+#define GLNVG_BLUR_LEVELS 5		// Halvings at most: 1/32
+#define GLNVG_BLUR_TAPS 7		// The center and 6 pairs of texels on each side
+
+struct GLNVGblurTarget {
+	GLuint tex;
+	int width, height;
+};
+typedef struct GLNVGblurTarget GLNVGblurTarget;
+
+struct GLNVGblurProgram {
+	GLNVGshader shader;
+	GLint locScale, locOffset, locClamp, locStep, locTaps, locSaturation, locLuminosity;
+};
+typedef struct GLNVGblurProgram GLNVGblurProgram;
+
+struct GLNVGblur {
+	int state;				// 0: not created yet, 1: ready, -1: not possible here
+	int copyFormat;
+	GLuint fbo;
+	GLNVGblurProgram copy, gauss;
+	GLNVGblurTarget levels[GLNVG_BLUR_LEVELS+1];	// 0: the framebuffer's copy, then its halvings
+	GLNVGblurTarget half;	// Blurred one way
+	GLNVGblurTarget result;	// Blurred both ways, top row first; the texture of image
+	int image;
+};
+typedef struct GLNVGblur GLNVGblur;
+#endif
+
 struct GLNVGcontext {
 	GLNVGshader shader;
+#if NANOVG_GL_BACKDROP_BLUR
+	GLNVGblur blur;
+#endif
 	GLNVGtexture* textures;
 	float view[2];
 	int ntextures;
@@ -521,14 +562,9 @@ static void glnvg__getUniforms(GLNVGshader* shader)
 
 static int glnvg__renderCreateTexture(void* uptr, int type, int w, int h, int imageFlags, const unsigned char* data);
 
-static int glnvg__renderCreate(void* uptr)
-{
-	GLNVGcontext* gl = (GLNVGcontext*)uptr;
-	int align = 4;
-
-	// TODO: mediump float may not be enough for GLES2 in iOS.
-	// see the following discussion: https://github.com/memononen/nanovg/issues/46
-	static const char* shaderHeader =
+// TODO: mediump float may not be enough for GLES2 in iOS.
+// see the following discussion: https://github.com/memononen/nanovg/issues/46
+static const char* glnvg__shaderHeader =
 #if defined NANOVG_GL2
 		"#define NANOVG_GL2 1\n"
 #elif defined NANOVG_GL3
@@ -548,6 +584,11 @@ static int glnvg__renderCreate(void* uptr)
 	"#define UNIFORMARRAY_SIZE 11\n"
 #endif
 	"\n";
+
+static int glnvg__renderCreate(void* uptr)
+{
+	GLNVGcontext* gl = (GLNVGcontext*)uptr;
+	int align = 4;
 
 	static const char* fillVertShader =
 		"#ifdef NANOVG_GL3\n"
@@ -700,10 +741,10 @@ static int glnvg__renderCreate(void* uptr)
 	glnvg__checkError(gl, "init");
 
 	if (gl->flags & NVG_ANTIALIAS) {
-		if (glnvg__createShader(&gl->shader, "shader", shaderHeader, "#define EDGE_AA 1\n", fillVertShader, fillFragShader) == 0)
+		if (glnvg__createShader(&gl->shader, "shader", glnvg__shaderHeader, "#define EDGE_AA 1\n", fillVertShader, fillFragShader) == 0)
 			return 0;
 	} else {
-		if (glnvg__createShader(&gl->shader, "shader", shaderHeader, NULL, fillVertShader, fillFragShader) == 0)
+		if (glnvg__createShader(&gl->shader, "shader", glnvg__shaderHeader, NULL, fillVertShader, fillFragShader) == 0)
 			return 0;
 	}
 
@@ -1330,6 +1371,340 @@ static void glnvg__renderFlush(void* uptr)
 	gl->nuniforms = 0;
 }
 
+#if NANOVG_GL_BACKDROP_BLUR
+static int glnvg__createBlurProgram(GLNVGblurProgram* program, const char* name, const char* opts)
+{
+	static const char* vertShader =
+		"#ifdef NANOVG_GL3\n"
+		"	in vec2 vertex;\n"
+		"	in vec2 tcoord;\n"
+		"	out vec2 uv;\n"
+		"#else\n"
+		"	attribute vec2 vertex;\n"
+		"	attribute vec2 tcoord;\n"
+		"	varying vec2 uv;\n"
+		"#endif\n"
+		"uniform vec2 uvScale;\n"
+		"uniform vec2 uvOffset;\n"
+		"void main(void) {\n"
+		"	uv = tcoord * uvScale + uvOffset;\n"
+		"	gl_Position = vec4(vertex, 0, 1);\n"
+		"}\n";
+
+	// The used part of a texture is smaller than the texture: uvClamp keeps the samples in
+	static const char* fragShader =
+		"#ifdef GL_ES\n"
+		"#if defined(GL_FRAGMENT_PRECISION_HIGH) || defined(NANOVG_GL3)\n"
+		" precision highp float;\n"
+		"#else\n"
+		" precision mediump float;\n"
+		"#endif\n"
+		"#endif\n"
+		"uniform sampler2D tex;\n"
+		"uniform vec4 uvClamp;\n"
+		"#ifdef NANOVG_GL3\n"
+		"	in vec2 uv;\n"
+		"	out vec4 outColor;\n"
+		"	#define SAMPLE(p) texture(tex, clamp(p, uvClamp.xy, uvClamp.zw))\n"
+		"#else\n"
+		"	varying vec2 uv;\n"
+		"	#define SAMPLE(p) texture2D(tex, clamp(p, uvClamp.xy, uvClamp.zw))\n"
+		"	#define outColor gl_FragColor\n"
+		"#endif\n"
+		"#ifdef GAUSS\n"
+		"	uniform vec2 uvStep;\n"
+		"	uniform vec2 taps[GAUSS];\n" // offset in texels, weight
+		"	uniform float saturation;\n"
+		"	uniform vec2 luminosity;\n" // a lightness, how much
+		"// The lightness l in place of c's own, as the luminosity blend mode does it\n"
+		"vec3 setLum(vec3 c, float l) {\n"
+		"	c += l - dot(c, vec3(0.3, 0.59, 0.11));\n"
+		"	float low = min(min(c.r, c.g), c.b), high = max(max(c.r, c.g), c.b);\n"
+		"	if (low < 0.0) c = l + (c - l) * l / (l - low);\n"
+		"	if (high > 1.0) c = l + (c - l) * (1.0 - l) / (high - l);\n"
+		"	return c;\n"
+		"}\n"
+		"void main(void) {\n"
+		"	vec4 sum = SAMPLE(uv) * taps[0].y;\n"
+		"	for (int i = 1; i < GAUSS; i++) {\n"
+		"		vec2 d = uvStep * taps[i].x;\n"
+		"		sum += (SAMPLE(uv + d) + SAMPLE(uv - d)) * taps[i].y;\n"
+		"	}\n"
+		"	if (saturation != 1.0 || luminosity.y > 0.0) {\n"
+		"		vec3 c = sum.a > 0.0 ? sum.rgb / sum.a : vec3(0.0);\n"
+		"		c = clamp(mix(vec3(dot(c, vec3(0.2126, 0.7152, 0.0722))), c, saturation), 0.0, 1.0);\n"
+		"		c = mix(c, setLum(c, luminosity.x), luminosity.y);\n"
+		"		sum.rgb = c * sum.a;\n"
+		"	}\n"
+		"	outColor = sum;\n"
+		"}\n"
+		"#else\n"
+		"void main(void) { outColor = SAMPLE(uv); }\n"
+		"#endif\n";
+
+	if (glnvg__createShader(&program->shader, name, glnvg__shaderHeader, opts, vertShader, fragShader) == 0)
+		return 0;
+	program->shader.loc[GLNVG_LOC_TEX] = glGetUniformLocation(program->shader.prog, "tex");
+	program->locScale = glGetUniformLocation(program->shader.prog, "uvScale");
+	program->locOffset = glGetUniformLocation(program->shader.prog, "uvOffset");
+	program->locClamp = glGetUniformLocation(program->shader.prog, "uvClamp");
+	program->locStep = glGetUniformLocation(program->shader.prog, "uvStep");
+	program->locTaps = glGetUniformLocation(program->shader.prog, "taps");
+	program->locSaturation = glGetUniformLocation(program->shader.prog, "saturation");
+	program->locLuminosity = glGetUniformLocation(program->shader.prog, "luminosity");
+	return 1;
+}
+
+static void glnvg__deleteBlur(GLNVGcontext* gl)
+{
+	GLNVGblur* blur = &gl->blur;
+	int i;
+	glnvg__deleteShader(&blur->copy.shader);
+	glnvg__deleteShader(&blur->gauss.shader);
+	if (blur->fbo != 0)
+		glDeleteFramebuffers(1, &blur->fbo);
+	for (i = 0; i <= GLNVG_BLUR_LEVELS; i++)
+		if (blur->levels[i].tex != 0)
+			glDeleteTextures(1, &blur->levels[i].tex);
+	if (blur->half.tex != 0)
+		glDeleteTextures(1, &blur->half.tex);
+	if (blur->image != 0)
+		glnvg__deleteTexture(gl, blur->image); // blur->result's texture
+	else if (blur->result.tex != 0)
+		glDeleteTextures(1, &blur->result.tex);
+	memset(blur, 0, sizeof(*blur));
+}
+
+// A texture of w x h at least; it grows by steps, so that a surface that slides or
+// opens does not allocate on every frame.
+static int glnvg__blurTarget(GLNVGblurTarget* target, int w, int h, GLint format)
+{
+	int i;
+	if (target->tex != 0 && target->width >= w && target->height >= h)
+		return 1;
+	target->width = glnvg__maxi(target->width, (w + 63) / 64 * 64);
+	target->height = glnvg__maxi(target->height, (h + 63) / 64 * 64);
+	if (target->tex == 0)
+		glGenTextures(1, &target->tex);
+	glBindTexture(GL_TEXTURE_2D, target->tex);
+	for (i = 0; i < 8 && glGetError() != GL_NO_ERROR; i++) {} // someone else's; a lost context never ends
+	glTexImage2D(GL_TEXTURE_2D, 0, format, target->width, target->height, 0, format, GL_UNSIGNED_BYTE, NULL);
+	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+	return glGetError() == GL_NO_ERROR;
+}
+
+// Draws the used part (sw x sh) of src over dw x dh texels of dst, one texel of dst being
+// `ratio` texels of src, starting at (ox, oy) of src. The program is bound. Flipped: the
+// last row of src comes first.
+static int glnvg__blurPass(GLNVGblurProgram* program, const GLNVGblurTarget* src, int sw, int sh,
+						   const GLNVGblurTarget* dst, int dw, int dh, float ox, float oy, float ratio, int flip)
+{
+	float w = (float)src->width, h = (float)src->height;
+	glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, dst->tex, 0);
+	if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE)
+		return 0;
+	glViewport(0, 0, dw, dh);
+	glBindTexture(GL_TEXTURE_2D, src->tex);
+	glUniform2f(program->locScale, dw * ratio / w, (flip ? -dh : dh) * ratio / h);
+	glUniform2f(program->locOffset, ox / w, (flip ? sh - oy : oy) / h);
+	glUniform4f(program->locClamp, 0.5f / w, 0.5f / h, (sw - 0.5f) / w, (sh - 0.5f) / h);
+	glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+	return 1;
+}
+
+// The weights of a Gaussian, two texels per tap: the filtering of the texture mixes them
+static void glnvg__blurTaps(float sigma, float* taps)
+{
+	float sum, k = sigma > 0.01f ? -0.5f / (sigma * sigma) : -5000.0f;
+	int i;
+	taps[0] = 0.0f;
+	taps[1] = sum = 1.0f;
+	for (i = 1; i < GLNVG_BLUR_TAPS; i++) {
+		float a = i * 2.0f - 1.0f, b = i * 2.0f;
+		float wa = expf(k * a * a), wb = expf(k * b * b);
+		taps[i*2] = wa + wb > 0.0f ? (a * wa + b * wb) / (wa + wb) : a;
+		taps[i*2+1] = wa + wb;
+		sum += 2.0f * (wa + wb);
+	}
+	for (i = 0; i < GLNVG_BLUR_TAPS; i++)
+		taps[i*2+1] /= sum;
+}
+
+static int glnvg__renderBackdropBlur(void* uptr, const float* bounds, float sigma, const NVGbackdropFilter* filter, float* place)
+{
+	GLNVGcontext* gl = (GLNVGcontext*)uptr;
+	GLNVGblur* blur = &gl->blur;
+	// x, y, then the place of the vertex in the target, 0..1
+	static const float quad[16] = { -1,-1, 0,0, 1,-1, 1,0, -1,1, 0,1, 1,1, 1,1 };
+	GLint viewport[4], framebuffer = 0, program = 0;
+	float sx, sy, scale, variance, taps[GLNVG_BLUR_TAPS*2];
+	int x0, y0, x1, y1, pad, levels = 0, i, ok = 0;
+	int w[GLNVG_BLUR_LEVELS+1], h[GLNVG_BLUR_LEVELS+1];
+	GLNVGtexture* tex;
+
+	if (blur->state < 0 || gl->view[0] <= 0.0f || gl->view[1] <= 0.0f)
+		return 0;
+
+	// What is below must be in the framebuffer
+	glnvg__renderFlush(gl);
+
+	// The view in framebuffer pixels, bottom row first
+	glGetIntegerv(GL_VIEWPORT, viewport);
+	sx = viewport[2] / gl->view[0];
+	sy = viewport[3] / gl->view[1];
+	if (sx <= 0.0f || sy <= 0.0f)
+		return 0;
+	sigma *= (sx + sy) * 0.5f;
+	pad = (int)ceilf(sigma * 3.0f);
+	x0 = glnvg__maxi((int)floorf(bounds[0] * sx) - pad, 0);
+	x1 = glnvg__maxi(viewport[2] - (int)ceilf((bounds[0] + bounds[2]) * sx) - pad, 0);
+	y1 = glnvg__maxi((int)floorf(bounds[1] * sy) - pad, 0);
+	y0 = glnvg__maxi(viewport[3] - (int)ceilf((bounds[1] + bounds[3]) * sy) - pad, 0);
+	w[0] = viewport[2] - x0 - x1;
+	h[0] = viewport[3] - y0 - y1;
+	if (w[0] <= 0 || h[0] <= 0)
+		return 0;
+
+	// Halve until the kernel fits in the taps (three sigmas in 12 texels)
+	while (levels < GLNVG_BLUR_LEVELS && sigma / (1 << levels) > 4.0f) {
+		w[levels+1] = (w[levels] + 1) / 2;
+		h[levels+1] = (h[levels] + 1) / 2;
+		levels++;
+	}
+	scale = (float)(1 << levels);
+	// Halving and the filtering of the enlarged result blur too: take their share off
+	variance = sigma * sigma;
+	if (levels > 0)
+		variance -= (scale * scale - 1.0f) / 12.0f + scale * scale / 6.0f;
+	glnvg__blurTaps(sqrtf(variance > 0.0f ? variance : 0.0f) / scale, taps);
+
+	glGetIntegerv(GL_FRAMEBUFFER_BINDING, &framebuffer);
+	glGetIntegerv(GL_CURRENT_PROGRAM, &program);
+	glActiveTexture(GL_TEXTURE0);
+
+	if (blur->state == 0) {
+		// An ES framebuffer without alpha cannot be copied to a texture that has some
+		blur->copyFormat = GL_RGBA;
+#if defined(NANOVG_GLES2) || defined(NANOVG_GLES3)
+		{
+			GLint alpha = 0;
+			glGetIntegerv(GL_ALPHA_BITS, &alpha);
+			if (alpha == 0) blur->copyFormat = GL_RGB;
+		}
+#endif
+		blur->state = -1;
+		if (glnvg__createBlurProgram(&blur->copy, "blur copy", NULL) == 0 ||
+			glnvg__createBlurProgram(&blur->gauss, "blur", "#define GAUSS 7\n") == 0)
+			goto done;
+		glGenFramebuffers(1, &blur->fbo);
+		blur->state = 1;
+	}
+
+	// Copy. A framebuffer that cannot be copied (multisampled, odd format) says so on the
+	// first copy into a new texture: the error is read there only, as reading it is slow.
+	{
+		int fresh = blur->levels[0].tex == 0 || blur->levels[0].width < w[0] || blur->levels[0].height < h[0];
+		if (!glnvg__blurTarget(&blur->levels[0], w[0], h[0], blur->copyFormat))
+			goto fail;
+		glBindTexture(GL_TEXTURE_2D, blur->levels[0].tex);
+		glCopyTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, viewport[0] + x0, viewport[1] + y0, w[0], h[0]);
+		if (fresh && glGetError() != GL_NO_ERROR)
+			goto fail;
+	}
+	for (i = 1; i <= levels; i++)
+		if (!glnvg__blurTarget(&blur->levels[i], w[i], h[i], GL_RGBA))
+			goto fail;
+	// One texel more on each side: a pixel at the edge is mixed from both sides of it
+	if (!glnvg__blurTarget(&blur->half, w[levels] + 2, h[levels], GL_RGBA) ||
+		!glnvg__blurTarget(&blur->result, w[levels] + 2, h[levels] + 2, GL_RGBA))
+		goto fail;
+
+	glBindFramebuffer(GL_FRAMEBUFFER, blur->fbo);
+	glDisable(GL_BLEND);
+	glDisable(GL_CULL_FACE);
+	glDisable(GL_DEPTH_TEST);
+	glDisable(GL_SCISSOR_TEST);
+	glDisable(GL_STENCIL_TEST);
+	glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+#if defined NANOVG_GL3
+	glBindVertexArray(gl->vertArr);
+#endif
+	glBindBuffer(GL_ARRAY_BUFFER, gl->vertBuf);
+	glBufferData(GL_ARRAY_BUFFER, sizeof(quad), quad, GL_STREAM_DRAW);
+	glEnableVertexAttribArray(0);
+	glEnableVertexAttribArray(1);
+	glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 4*sizeof(float), (const GLvoid*)0);
+	glVertexAttribPointer(1, 2, GL_FLOAT, GL_FALSE, 4*sizeof(float), (const GLvoid*)(2*sizeof(float)));
+
+	ok = 1;
+	glUseProgram(blur->copy.shader.prog);
+	glUniform1i(blur->copy.shader.loc[GLNVG_LOC_TEX], 0);
+	for (i = 1; i <= levels && ok; i++)
+		ok = glnvg__blurPass(&blur->copy, &blur->levels[i-1], w[i-1], h[i-1], &blur->levels[i], w[i], h[i], 0, 0, 2.0f, 0);
+	if (ok) {
+		glUseProgram(blur->gauss.shader.prog);
+		glUniform1i(blur->gauss.shader.loc[GLNVG_LOC_TEX], 0);
+		glUniform2fv(blur->gauss.locTaps, GLNVG_BLUR_TAPS, taps);
+		glUniform1f(blur->gauss.locSaturation, 1.0f);
+		glUniform2f(blur->gauss.locLuminosity, 0.0f, 0.0f);
+		glUniform2f(blur->gauss.locStep, 1.0f / blur->levels[levels].width, 0.0f);
+		ok = glnvg__blurPass(&blur->gauss, &blur->levels[levels], w[levels], h[levels], &blur->half, w[levels] + 2, h[levels], -1, 0, 1.0f, 0);
+		// The colors change once blurred both ways
+		glUniform1f(blur->gauss.locSaturation, filter->saturation);
+		glUniform2f(blur->gauss.locLuminosity, 0.3f * filter->luminosity.r + 0.59f * filter->luminosity.g + 0.11f * filter->luminosity.b,
+					filter->luminosity.a);
+		glUniform2f(blur->gauss.locStep, 0.0f, 1.0f / blur->half.height);
+		ok = ok && glnvg__blurPass(&blur->gauss, &blur->half, w[levels] + 2, h[levels], &blur->result, w[levels] + 2, h[levels] + 2, 0, -1, 1.0f, 1);
+	}
+
+	glDisableVertexAttribArray(0);
+	glDisableVertexAttribArray(1);
+#if defined NANOVG_GL3
+	glBindVertexArray(0);
+#endif
+	glBindBuffer(GL_ARRAY_BUFFER, 0);
+	glEnable(GL_BLEND);
+	glBindFramebuffer(GL_FRAMEBUFFER, (GLuint)framebuffer);
+	glViewport(viewport[0], viewport[1], viewport[2], viewport[3]);
+
+	if (ok && blur->image == 0) {
+		tex = glnvg__allocTexture(gl);
+		if (tex == NULL) {
+			ok = 0;
+		} else {
+			tex->type = NVG_TEXTURE_RGBA;
+			tex->flags = NVG_IMAGE_PREMULTIPLIED;
+			tex->tex = blur->result.tex;
+			blur->image = tex->id;
+		}
+	}
+	if (ok && (tex = glnvg__findTexture(gl, blur->image)) != NULL) {
+		tex->width = blur->result.width;
+		tex->height = blur->result.height;
+		// The copy's bottom left corner is that of texel (1, h) of the result
+		place[0] = (x0 - scale) / sx;
+		place[1] = (viewport[3] - y0 - (h[levels] + 1) * scale) / sy;
+		place[2] = blur->result.width * scale / sx;
+		place[3] = blur->result.height * scale / sy;
+	}
+
+fail:
+	if (!ok)
+		blur->state = -1;
+done:
+	glUseProgram((GLuint)program);
+	glBindTexture(GL_TEXTURE_2D, 0);
+#if NANOVG_GL_USE_STATE_FILTER
+	gl->boundTexture = 0;
+#endif
+	glnvg__checkError(gl, "backdrop blur");
+	return ok ? blur->image : 0;
+}
+#endif // NANOVG_GL_BACKDROP_BLUR
+
 static int glnvg__maxVertCount(const NVGpath* paths, int npaths)
 {
 	int i, count = 0;
@@ -1602,6 +1977,9 @@ static void glnvg__renderDelete(void* uptr)
 	if (gl == NULL) return;
 
 	glnvg__deleteShader(&gl->shader);
+#if NANOVG_GL_BACKDROP_BLUR
+	glnvg__deleteBlur(gl);
+#endif
 
 #if NANOVG_GL3
 #if NANOVG_GL_USE_UNIFORMBUFFER
@@ -1659,6 +2037,9 @@ NVGcontext* nvgCreateGLES3(int flags)
 	params.renderStroke = glnvg__renderStroke;
 	params.renderTriangles = glnvg__renderTriangles;
 	params.renderDelete = glnvg__renderDelete;
+#if NANOVG_GL_BACKDROP_BLUR
+	params.renderBackdropBlur = glnvg__renderBackdropBlur;
+#endif
 	params.userPtr = gl;
 	params.edgeAntiAlias = flags & NVG_ANTIALIAS ? 1 : 0;
 
