@@ -2722,6 +2722,22 @@ int nvgCopyFallbackFonts(NVGcontext* ctx, int from, int to)
 	return fonsCopyFallbacks(ctx->fs, from, to);
 }
 
+int nvgSetFontRasterizer(NVGcontext* ctx, int font, const NVGfontRasterizer* rasterizer)
+{
+	FONSrasterizer r;
+	nvg__textCacheClear(ctx);
+	if (rasterizer == NULL) return fonsSetFontRasterizer(ctx->fs, font, NULL);
+	r.userPtr = rasterizer->userPtr;
+	r.subpixel = rasterizer->subpixel;
+	r.before = rasterizer->before;
+	r.tones = rasterizer->tones;
+	r.measure = rasterizer->measure;
+	r.render = rasterizer->render;
+	r.kern = rasterizer->kern;
+	r.destroy = rasterizer->destroy;
+	return fonsSetFontRasterizer(ctx->fs, font, &r);
+}
+
 int nvgSetFontVariation(NVGcontext* ctx, int font, const char* tag, float value)
 {
 	nvg__textCacheClear(ctx);
@@ -2950,6 +2966,10 @@ float nvgTextWithCursor(NVGcontext* ctx, float x, float y, const char* string, c
 	fonsSetBlur(ctx->fs, state->fontBlur*scale);
 	fonsSetDilate(ctx->fs, state->fontDilate);
 	fonsSetAlign(ctx->fs, state->textAlign);
+	{
+		NVGcolor c = state->fill.innerColor;
+		fonsSetTone(ctx->fs, 0.30f*c.r + 0.59f*c.g + 0.11f*c.b);
+	}
 	fonsSetFont(ctx->fs, state->fontId);
 
 	cverts = nvg__maxi(2, (int)(end - string)) * 6; // conservative estimate.
