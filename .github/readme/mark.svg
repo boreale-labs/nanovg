@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256">
+  <!-- The mark of Boréale's nanovg fork: a curve and its control points, in the frame its projects share. Not upstream's logo. -->
+  <defs><linearGradient id="m-colour" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#00FFCC"/><stop offset="0.65" stop-color="#33BBFF"/><stop offset="1" stop-color="#8A5CFF"/></linearGradient></defs>
+  <path d="M58 40L198 40Q214 40 214 56L214 200Q214 216 198 216L58 216Q42 216 42 200L42 56Q42 40 58 40Z" fill="#0E1A33" stroke="url(#m-colour)" stroke-width="16" stroke-linejoin="round"/>
+  <path d="M78 170 C 100 70, 150 70, 178 150" fill="none" stroke="#E8EEF7" stroke-width="10" stroke-linecap="round"/>
+<path d="M78 170 L 100 70 M178 150 L 150 70" stroke="#6F7E99" stroke-width="4" stroke-dasharray="2 9" stroke-linecap="round"/>
+<g fill="#0E1A33" stroke="url(#m-colour)" stroke-width="7"><rect x="68" y="160" width="20" height="20" rx="4"/><rect x="168" y="140" width="20" height="20" rx="4"/></g>
+<g fill="#00FFCC"><circle cx="100" cy="70" r="9"/><circle cx="150" cy="70" r="9"/></g>
+</svg>
